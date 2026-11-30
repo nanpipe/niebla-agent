@@ -1,0 +1,247 @@
+'use strict'
+
+const { SELLER, CLASSIFIER, READER } = require('./prompt')
+const { maskPhone } = require('./meta')
+
+const MAX_TOOL_TURNS = 8
+const PENDING_TTL = 6 * 3600 * 1000 // un comprobante espera 6 h a que digan de qué pedido es
+const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+
+const HANDOFF_TEXT = 'Te paso con una persona del equipo para ayudarte mejor. Te escribimos por aquí en cuanto podamos 🤍'
+const AUDIO_TEXT = 'Todavía no puedo escuchar audios 🙈 ¿Me lo escribes, porfa?'
+const STOP_TEXT = 'Listo, no te enviaremos más mensajes automáticos. Si nos necesitas, aquí estamos.'
+const ERROR_TEXT = 'Uy, tuve un problema para responderte. Ya le aviso al equipo para que te escriba.'
+
+const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
+const str = (description) => ({ type: 'string', description })
+const ITEMS = {
+  type: 'array',
+  description: 'Productos: id de la variación (color) o del producto simple.',
+  items: obj({
+    id: { type: 'integer' },
+    cantidad: { type: 'integer' },
+    grabado: obj({ tipo: { type: 'string', enum: ['costado', 'texto'] }, texto: str('Texto exacto a grabar') }, ['tipo', 'texto'])
+  }, ['id', 'cantidad'])
+}
+
+const TOOLS = [
+  { name: 'buscar_productos', description: 'Busca productos publicados con precio de hoy, colores con stock y enlace.', input_schema: obj({ q: str('Texto libre, p. ej. "billetera minimalista negra"'), linea: str('Línea opcional: doble, versatil, minimalista, tarjetero, portapasaporte, portatarjetas, llaveros') }) },
+  { name: 'ver_producto', description: 'Detalle de un producto: variaciones (colores) con id, precio, stock y foto; ficha (medidas, material, preguntas); garantía.', input_schema: obj({ id: { type: 'integer' } }, ['id']) },
+  { name: 'info_tienda', description: 'Campaña vigente, medios de pago, precios de grabado, garantía, horario, retiro en Cali, enlace de rastreo y preguntas frecuentes.', input_schema: obj({}) },
+  { name: 'cotizar_envio', description: 'Tarifas de envío reales y subtotal para esos productos a una ciudad. Devuelve ids de envío para crear_pedido.', input_schema: obj({ items: ITEMS, depto: str('Departamento'), ciudad: str('Ciudad o municipio') }, ['items', 'depto', 'ciudad']) },
+  {
+    name: 'crear_pedido',
+    description: 'Crea el pedido en Pendiente de pago (solo después de que el cliente confirme el resumen). Devuelve número, total y cómo pagar.',
+    input_schema: obj({
+      cliente: obj({ nombre: str(''), apellido: str(''), cedula: str(''), telefono: str('Celular de 10 dígitos'), email: str(''), direccion: str('Calle y número'), barrio: str(''), ciudad: str(''), depto: str('') }, ['nombre', 'apellido', 'cedula', 'telefono', 'email', 'direccion', 'ciudad', 'depto']),
+      items: ITEMS,
+      envio_id: str('id de cotizar_envio'),
+      nota: str('Nota opcional del cliente')
+    }, ['cliente', 'items', 'envio_id'])
+  },
+  { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula).', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
+  { name: 'rastrear_pedido', description: 'Etapa y envío de un pedido con número de pedido + cédula.', input_schema: obj({ pedido: str(''), cedula: str('') }, ['pedido', 'cedula']) },
+  { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Si el pedido no es de este chat') }, ['pedido']) },
+  { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
+  { name: 'pasar_a_persona', description: 'Pasa el chat a una persona del equipo y deja de responder.', input_schema: obj({ motivo: str('Reclamo, Diseño especial, Pide persona, Sin respuesta…'), resumen: str('Lo que pidió el cliente y datos útiles, en 2-4 líneas') }, ['motivo', 'resumen']) }
+]
+
+/**
+ * @param deps { anthropic, wp, wa, config, log }
+ *   config: { sellerModel, helperModel, sellerEffort }
+ */
+function createAgent ({ anthropic, wp, wa, config, log = console }) {
+  const queues = new Map() // wa → promesa: un mensaje a la vez por chat
+  const pending = new Map() // wa → { b64, mime, resumen, at } último comprobante sin pedido
+
+  function enqueue (from, job) {
+    const prev = queues.get(from) || Promise.resolve()
+    const next = prev.then(job, job).finally(() => {
+      if (queues.get(from) === next) queues.delete(from)
+    })
+    queues.set(from, next)
+    return next
+  }
+
+  const save = (from, mensajes) => wp.call('chat/guardar', { wa: from, mensajes }).catch(e => log.error('guardar', e.message))
+
+  async function reply (from, text) {
+    await wa.sendText(from, text)
+    await save(from, [{ rol: 'agente', texto: text }])
+  }
+
+  async function handoff (from, motivo, resumen) {
+    await wp.call('chat/humano', { wa: from, motivo, resumen })
+    await reply(from, HANDOFF_TEXT)
+  }
+
+  // Ayudantes baratos (Haiku): sin razonamiento, respuesta de una o dos líneas.
+  async function helper (system, content, maxTokens = 200) {
+    const res = await anthropic.messages.create({
+      model: config.helperModel,
+      max_tokens: maxTokens,
+      system,
+      thinking: { type: 'disabled' },
+      output_config: { effort: 'low' },
+      messages: [{ role: 'user', content }]
+    })
+    if (res.stop_reason === 'refusal') return ''
+    return res.content.filter(b => b.type === 'text').map(b => b.text).join('').trim()
+  }
+
+  async function classify (text) {
+    const out = (await helper(CLASSIFIER, text, 100)).toLowerCase()
+    return ['reclamo', 'enojo', 'persona', 'baja'].find(w => out.startsWith(w)) || 'normal'
+  }
+
+  async function readFile (buffer, mime) {
+    const data = buffer.toString('base64')
+    const block = mime === 'application/pdf'
+      ? { type: 'document', source: { type: 'base64', media_type: mime, data } }
+      : { type: 'image', source: { type: 'base64', media_type: mime, data } }
+    const out = await helper(READER, [block, { type: 'text', text: '¿Qué es?' }], 300)
+    const tipo = (/tipo:\s*(comprobante|diseno|producto|otro)/i.exec(out) || [])[1] || 'otro'
+    const resumen = ((/resumen:\s*(.+)/i.exec(out) || [])[1] || '').slice(0, 300)
+    return { tipo: tipo.toLowerCase(), resumen }
+  }
+
+  /** Historial de WP → mensajes de la API (alternados, empezando por el cliente). */
+  function toMessages (historial) {
+    const msgs = []
+    for (const h of historial) {
+      const role = h.rol === 'cliente' ? 'user' : 'assistant'
+      const text = h.rol === 'equipo' ? `[Mensaje del equipo] ${h.texto}` : h.texto
+      const last = msgs[msgs.length - 1]
+      if (last && last.role === role) last.content += `\n${text}`
+      else msgs.push({ role, content: text })
+    }
+    while (msgs.length && msgs[0].role !== 'user') msgs.shift()
+    return msgs
+  }
+
+  async function runTool (from, name, input, state) {
+    switch (name) {
+      case 'buscar_productos': return wp.call('catalogo', input)
+      case 'ver_producto': return wp.call('producto', input)
+      case 'info_tienda': return wp.call('info', {})
+      case 'cotizar_envio': return wp.call('envio', input)
+      case 'crear_pedido': return wp.call('pedido', { ...input, wa: from })
+      case 'ver_pago': return wp.call('pago', { ...input, wa: from })
+      case 'rastrear_pedido': return wp.call('rastreo', { ...input, wa: from })
+      case 'adjuntar_comprobante': {
+        const p = pending.get(from)
+        if (!p || Date.now() - p.at > PENDING_TTL) return { ok: false, error: 'No hay un comprobante reciente en este chat. Pide que lo envíe de nuevo.' }
+        const r = await wp.call('comprobante', { ...input, wa: from, archivo_b64: p.b64, resumen: p.resumen })
+        if (r.ok) pending.delete(from)
+        return r
+      }
+      case 'enviar_foto': {
+        await wa.sendImage(from, input.url, input.pie, wp.download)
+        state.photos++
+        return { ok: true }
+      }
+      case 'pasar_a_persona': {
+        await wp.call('chat/humano', { wa: from, motivo: input.motivo, resumen: input.resumen })
+        state.handedOff = true
+        return { ok: true, nota: 'Chat pasado a una persona. Despídete en una línea.' }
+      }
+      default: return { ok: false, error: 'Herramienta desconocida' }
+    }
+  }
+
+  async function sell (from, historial) {
+    const messages = toMessages(historial)
+    if (!messages.length) return ''
+    const state = { handedOff: false, photos: 0 }
+    for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
+      const res = await anthropic.beta.messages.create({
+        model: config.sellerModel,
+        max_tokens: 4000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+        system: [{ type: 'text', text: SELLER, cache_control: { type: 'ephemeral' } }],
+        tools: TOOLS,
+        output_config: { effort: config.sellerEffort },
+        cache_control: { type: 'ephemeral' },
+        messages
+      })
+      if (res.stop_reason === 'refusal') return { text: '', state, failed: true }
+      messages.push({ role: 'assistant', content: res.content })
+      const uses = res.content.filter(b => b.type === 'tool_use')
+      if (res.stop_reason !== 'tool_use' || !uses.length) {
+        const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+        return { text, state }
+      }
+      const results = []
+      for (const u of uses) {
+        let out
+        try {
+          out = await runTool(from, u.name, u.input || {}, state)
+        } catch (e) {
+          out = { ok: false, error: e.message }
+        }
+        results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(out).slice(0, 30000), is_error: out && out.ok === false })
+      }
+      messages.push({ role: 'user', content: results })
+    }
+    return { text: '', state, failed: true }
+  }
+
+  async function process (ev) {
+    const from = ev.from
+    const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
+    let texto = ev.text
+
+    // Archivos: se leen antes de todo (comprobante, diseño, foto de producto).
+    if (['image', 'document'].includes(ev.type) && ev.mediaId) {
+      try {
+        const file = await wa.download(ev.mediaId)
+        if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
+        const seen = await readFile(file.buffer, file.mime)
+        if (seen.tipo === 'comprobante') pending.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
+        texto = `[El cliente envió un archivo: ${seen.tipo}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
+      } catch (e) {
+        texto = `[El cliente envió un archivo que no se pudo leer]${texto ? ' ' + texto : ''}`
+      }
+    } else if (ev.type === 'audio') {
+      await save(from, [{ rol: 'cliente', texto: '[nota de voz]' }])
+      if (chat.estado !== 'humano') await reply(from, AUDIO_TEXT)
+      return
+    } else if (!texto) {
+      texto = `[mensaje tipo ${ev.type}]`
+    }
+
+    await save(from, [{ rol: 'cliente', texto }])
+    if (chat.estado === 'humano') return // lo atiende el equipo
+    wa.markRead(ev.id)
+
+    const kind = ev.type === 'text' ? await classify(texto) : 'normal'
+    if (kind === 'baja') {
+      await wp.call('chat/permiso', { wa: from, avisos: false, marketing: false })
+      return reply(from, STOP_TEXT)
+    }
+    if (kind !== 'normal') {
+      const motivo = { reclamo: 'Reclamo', enojo: 'Cliente molesto', persona: 'Pide persona' }[kind]
+      return handoff(from, motivo, texto.slice(0, 500))
+    }
+
+    const historial = [...(chat.historial || []), { rol: 'cliente', texto }]
+    const out = await sell(from, historial)
+    if (out.failed || (!out.text && !out.state.photos && !out.state.handedOff)) {
+      return handoff(from, 'El agente no pudo responder', texto.slice(0, 500))
+    }
+    if (out.text) await reply(from, out.text)
+  }
+
+  function onMessage (ev) {
+    return enqueue(ev.from, () => process(ev).catch(async e => {
+      log.error(`agente ${maskPhone(ev.from)}:`, e.message)
+      await wa.sendText(ev.from, ERROR_TEXT).catch(() => {})
+      await wp.call('chat/humano', { wa: ev.from, motivo: 'Error del agente', resumen: String(e.message).slice(0, 300) }).catch(() => {})
+    }))
+  }
+
+  return { onMessage, toMessages, classify, readFile, sell, TOOLS }
+}
+
+module.exports = { createAgent, HANDOFF_TEXT, STOP_TEXT, AUDIO_TEXT }

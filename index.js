@@ -1,20 +1,43 @@
 'use strict'
 
-const { loadConfig } = require('./src/config')
+const Anthropic = require('@anthropic-ai/sdk')
+const { loadConfig, shouldHandle } = require('./src/config')
 const { createApp } = require('./src/app')
+const { createWp } = require('./src/wp')
+const { createWhatsapp } = require('./src/whatsapp')
+const { createAgent } = require('./src/agent')
 
 const config = loadConfig()
+const env = process.env
 
-if (!config.appSecret) {
-  // Sin App Secret no se acepta ningún POST (la firma nunca valida).
-  console.warn('META_APP_SECRET no está definido: el webhook rechaza todo.')
+if (!config.appSecret) console.warn('META_APP_SECRET no está definido: el webhook rechaza todo.')
+
+const sent = new Set() // ids de mensajes que mandó el agente (para no confundirlos con el equipo)
+const remember = id => {
+  sent.add(id)
+  if (sent.size > 5000) sent.delete(sent.values().next().value)
 }
 
-// Fase 0: el webhook verifica la firma y descarta. El agente con herramientas llega después
-// y se conecta en onMessage / onEcho.
+const wp = createWp({ baseUrl: env.WP_BASE_URL, secret: env.NBL_AGENT_SECRET || '', basicUser: env.STAGING_USER || '', basicPass: env.STAGING_PASS || '' })
+const wa = createWhatsapp({ token: env.WA_TOKEN || '', phoneId: env.WA_PHONE_ID || '', version: env.GRAPH_VERSION || 'v23.0', onSent: remember })
+const agent = createAgent({
+  anthropic: new Anthropic(),
+  wp,
+  wa,
+  config: {
+    sellerModel: env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
+    helperModel: env.ANTHROPIC_HELPER_MODEL || 'claude-haiku-5-5',
+    sellerEffort: env.ANTHROPIC_EFFORT || 'low'
+  }
+})
+
 const app = createApp(config, {
-  onMessage: async () => {},
-  onEcho: async () => {}
+  onMessage: ev => agent.onMessage(ev),
+  // Alguien del equipo escribió desde la app (Coexistencia): el agente se calla en ese chat.
+  onEcho: async ev => {
+    if (sent.has(ev.id) || !shouldHandle(config, ev.to)) return
+    await wp.call('chat/guardar', { wa: ev.to, mensajes: [{ rol: 'equipo', texto: '(respondió el equipo desde la app)' }] })
+  }
 })
 
 app.listen(config.port, () => console.log(`Servidor corriendo en puerto ${config.port} (modo ${config.mode})`))

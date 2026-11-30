@@ -1,0 +1,150 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { createAgent, HANDOFF_TEXT, STOP_TEXT, AUDIO_TEXT } = require('../src/agent')
+const { createWp } = require('../src/wp')
+
+const FROM = '573001112233'
+
+/** Falsos: tienda, WhatsApp y Claude (respuestas en cola). */
+function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {} } = {}) {
+  const wpCalls = []
+  const sentTexts = []
+  const sentImages = []
+  const sellerReqs = []
+  const wp = {
+    call: async (path, body) => {
+      wpCalls.push([path, body])
+      if (path === 'chat/leer') return { ok: true, chat }
+      if (path === 'pedido') return { ok: true, pedido: '15200', total: 141900 }
+      return { ok: true }
+    },
+    download: async () => ({ buffer: Buffer.from('x'), mime: 'image/jpeg' })
+  }
+  const wa = {
+    sendText: async (to, t) => { sentTexts.push(t) },
+    sendImage: async (to, url) => { sentImages.push(url) },
+    download: async id => files[id],
+    markRead: () => {}
+  }
+  const text = t => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: t }] })
+  const anthropic = {
+    messages: { create: async () => text(helper.shift() || 'normal') },
+    beta: {
+      messages: {
+        create: async req => {
+          sellerReqs.push(JSON.parse(JSON.stringify(req)))
+          const next = seller.shift()
+          return typeof next === 'string' ? text(next) : next
+        }
+      }
+    }
+  }
+  const agent = createAgent({ anthropic, wp, wa, config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low' }, log: { error () {} } })
+  return { agent, wpCalls, sentTexts, sentImages, sellerReqs }
+}
+
+const msg = (text, extra = {}) => ({ kind: 'message', id: 'w' + Math.random(), from: FROM, type: 'text', text, ...extra })
+const toolUse = (name, input, id = 't1') => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] })
+
+test('chat con una persona: guarda el mensaje y no responde', async () => {
+  const s = setup({ chat: { estado: 'humano', historial: [] } })
+  await s.agent.onMessage(msg('hola'))
+  assert.deepEqual(s.sentTexts, [])
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/guardar' && b.mensajes[0].rol === 'cliente'))
+  assert.equal(s.sellerReqs.length, 0)
+})
+
+test('nota de voz: pide que escriba', async () => {
+  const s = setup()
+  await s.agent.onMessage(msg('', { type: 'audio', mediaId: 'a1' }))
+  assert.deepEqual(s.sentTexts, [AUDIO_TEXT])
+})
+
+test('"no me escriban": quita permisos y confirma', async () => {
+  const s = setup({ helper: ['baja'] })
+  await s.agent.onMessage(msg('no me escriban más'))
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/permiso' && b.avisos === false && b.marketing === false))
+  assert.deepEqual(s.sentTexts, [STOP_TEXT])
+})
+
+test('reclamo: pasa a persona sin llamar al vendedor', async () => {
+  const s = setup({ helper: ['reclamo'] })
+  await s.agent.onMessage(msg('me llegó rayada'))
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Reclamo'))
+  assert.deepEqual(s.sentTexts, [HANDOFF_TEXT])
+  assert.equal(s.sellerReqs.length, 0)
+})
+
+test('venta: herramientas de la tienda y respuesta; el número lo pone el agente, no el modelo', async () => {
+  const s = setup({
+    seller: [
+      toolUse('crear_pedido', { cliente: {}, items: [{ id: 1, cantidad: 1 }], envio_id: 'flat_rate:1', wa: '570000000000' }),
+      'Listo, tu pedido es el 15200'
+    ]
+  })
+  await s.agent.onMessage(msg('sí, confirmo'))
+  const call = s.wpCalls.find(([p]) => p === 'pedido')
+  assert.equal(call[1].wa, FROM)
+  assert.deepEqual(s.sentTexts, ['Listo, tu pedido es el 15200'])
+  // El resultado de la herramienta volvió al modelo en el segundo turno.
+  const last = s.sellerReqs[1].messages.at(-1)
+  assert.equal(last.content[0].type, 'tool_result')
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/guardar' && b.mensajes[0].rol === 'agente'))
+})
+
+test('comprobante: se lee, queda pendiente y se adjunta al pedido que diga el cliente', async () => {
+  const s = setup({
+    helper: ['tipo: comprobante\nresumen: Nequi $ 141.900 ref 123'],
+    seller: [toolUse('adjuntar_comprobante', { pedido: '15200' }), 'Recibimos tu comprobante, el equipo lo revisa']
+  })
+  await s.agent.onMessage(msg('', { type: 'image', mediaId: 'm1' }))
+  // setup() de arriba no tiene el archivo: se usa uno nuevo con el archivo disponible.
+  const s2 = setup({
+    helper: ['tipo: comprobante\nresumen: Nequi $ 141.900 ref 123'],
+    seller: [toolUse('adjuntar_comprobante', { pedido: '15200' }), 'Recibimos tu comprobante, el equipo lo revisa'],
+    files: { m1: { buffer: Buffer.from('png'), mime: 'image/png' } }
+  })
+  await s2.agent.onMessage(msg('pago del 15200', { type: 'image', mediaId: 'm1' }))
+  const call = s2.wpCalls.find(([p]) => p === 'comprobante')
+  assert.equal(call[1].archivo_b64, Buffer.from('png').toString('base64'))
+  assert.equal(call[1].wa, FROM)
+  assert.match(call[1].resumen, /Nequi/)
+  assert.ok(!s2.wpCalls.some(([p]) => ['pagado', 'estado'].includes(p)), 'nunca toca el estado de pago')
+  assert.deepEqual(s2.sentTexts, ['Recibimos tu comprobante, el equipo lo revisa'])
+  // Sin archivo legible: el modelo se entera y no hay comprobante pendiente.
+  assert.equal(s.wpCalls.find(([p]) => p === 'comprobante'), undefined)
+})
+
+test('rechazo o fallo del modelo: pasa a persona', async () => {
+  const s = setup({ seller: [{ stop_reason: 'refusal', content: [] }] })
+  await s.agent.onMessage(msg('hola'))
+  assert.ok(s.wpCalls.some(([p]) => p === 'chat/humano'))
+  assert.deepEqual(s.sentTexts, [HANDOFF_TEXT])
+})
+
+test('fotos: solo de la tienda', async () => {
+  const wp = createWp({ baseUrl: 'https://staging.niebla.com.co', secret: 'x'.repeat(40), fetchImpl: async () => { throw new Error('no debería bajar') } })
+  await assert.rejects(wp.download('https://evil.example/x.jpg'), /fuera de la tienda/)
+})
+
+test('historial: alterna roles y empieza por el cliente', () => {
+  const { agent } = setup()
+  const m = agent.toMessages([
+    { rol: 'agente', texto: 'hola (plantilla)' },
+    { rol: 'cliente', texto: 'a' },
+    { rol: 'cliente', texto: 'b' },
+    { rol: 'equipo', texto: 'soy Sandra' },
+    { rol: 'agente', texto: 'c' }
+  ])
+  assert.deepEqual(m, [
+    { role: 'user', content: 'a\nb' },
+    { role: 'assistant', content: '[Mensaje del equipo] soy Sandra\nc' }
+  ])
+})
+
+test('herramientas: esquemas estrictos sin propiedades extra', () => {
+  const { agent } = setup()
+  for (const t of agent.TOOLS) assert.equal(t.input_schema.additionalProperties, false, t.name)
+})
