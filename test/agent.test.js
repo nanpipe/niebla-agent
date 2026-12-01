@@ -148,3 +148,15 @@ test('herramientas: esquemas estrictos sin propiedades extra', () => {
   const { agent } = setup()
   for (const t of agent.TOOLS) assert.equal(t.input_schema.additionalProperties, false, t.name)
 })
+
+test('comprobante tras reinicio del proceso: se recupera del historial y se vuelve a bajar', async () => {
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: '[El cliente envió un archivo: comprobante (ref 777). Nequi $ 50.000]' }] },
+    seller: [toolUse('adjuntar_comprobante', { pedido: '15200' }), 'Recibido, el equipo lo revisa'],
+    files: { 777: { buffer: Buffer.from('pdf'), mime: 'application/pdf' } }
+  })
+  await s.agent.onMessage(msg('es del pedido 15200'))
+  const call = s.wpCalls.find(([p]) => p === 'comprobante')
+  assert.equal(call[1].archivo_b64, Buffer.from('pdf').toString('base64'))
+  assert.match(call[1].resumen, /Nequi \$ 50\.000/)
+})

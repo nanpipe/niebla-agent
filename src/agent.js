@@ -20,7 +20,7 @@ const ITEMS = {
   items: obj({
     id: { type: 'integer' },
     cantidad: { type: 'integer' },
-    grabado: obj({ tipo: { type: 'string', enum: ['costado', 'texto'] }, texto: str('Texto exacto a grabar') }, ['tipo', 'texto'])
+    grabado: obj({ tipo: { type: 'string', enum: ['costado', 'texto'] }, texto: str('Texto exacto a grabar'), tipografia: str('Tipografía elegida, tal cual sale en tipografias_grabado de info_tienda') }, ['tipo', 'texto'])
   }, ['id', 'cantidad'])
 }
 
@@ -119,6 +119,24 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return msgs
   }
 
+  /**
+   * Hostinger apaga el proceso tras 5 min sin tráfico y se pierde `pending`: el comprobante se
+   * vuelve a bajar de Meta con la referencia que quedó en el historial.
+   */
+  async function recoverReceipt (historial = []) {
+    for (let i = historial.length - 1; i >= 0; i--) {
+      const m = historial[i].rol === 'cliente' && /archivo: comprobante \(ref (\d+)\)\. ([^\]]*)/.exec(historial[i].texto || '')
+      if (!m) continue
+      try {
+        const file = await wa.download(m[1])
+        return { b64: file.buffer.toString('base64'), resumen: m[2], at: Date.now() }
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+
   async function runTool (from, name, input, state) {
     switch (name) {
       case 'buscar_productos': return wp.call('catalogo', input)
@@ -129,7 +147,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
       case 'ver_pago': return wp.call('pago', { ...input, wa: from })
       case 'rastrear_pedido': return wp.call('rastreo', { ...input, wa: from })
       case 'adjuntar_comprobante': {
-        const p = pending.get(from)
+        const p = pending.get(from) || await recoverReceipt(state.historial)
         if (!p || Date.now() - p.at > PENDING_TTL) return { ok: false, error: 'No hay un comprobante reciente en este chat. Pide que lo envíe de nuevo.' }
         const r = await wp.call('comprobante', { ...input, wa: from, archivo_b64: p.b64, resumen: p.resumen })
         if (r.ok) pending.delete(from)
@@ -152,7 +170,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   async function sell (from, historial) {
     const messages = toMessages(historial)
     if (!messages.length) return ''
-    const state = { handedOff: false, photos: 0 }
+    const state = { handedOff: false, photos: 0, historial }
     for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
       const res = await anthropic.beta.messages.create({
         model: config.sellerModel,
@@ -199,7 +217,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
         const seen = await readFile(file.buffer, file.mime)
         if (seen.tipo === 'comprobante') pending.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
-        texto = `[El cliente envió un archivo: ${seen.tipo}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
+        const ref = seen.tipo === 'comprobante' ? ` (ref ${ev.mediaId})` : ''
+        texto = `[El cliente envió un archivo: ${seen.tipo}${ref}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
       } catch (e) {
         texto = `[El cliente envió un archivo que no se pudo leer]${texto ? ' ' + texto : ''}`
       }
