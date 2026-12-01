@@ -18,7 +18,7 @@ const remember = id => {
   if (sent.size > 5000) sent.delete(sent.values().next().value)
 }
 
-const wp = createWp({ baseUrl: env.WP_BASE_URL, secret: env.NBL_AGENT_SECRET || '', basicUser: env.STAGING_USER || '', basicPass: env.STAGING_PASS || '' })
+const wp = createWp({ baseUrl: env.WP_BASE_URL, secret: env.NBL_AGENT_SECRET || '' })
 const wa = createWhatsapp({ token: env.WA_TOKEN || '', phoneId: env.WA_PHONE_ID || '', version: env.GRAPH_VERSION || 'v23.0', onSent: remember })
 const agent = createAgent({
   anthropic: new Anthropic(),
