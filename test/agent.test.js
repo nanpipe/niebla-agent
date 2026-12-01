@@ -18,6 +18,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
       wpCalls.push([path, body])
       if (path === 'chat/leer') return { ok: true, chat }
       if (path === 'pedido') return { ok: true, pedido: '15200', total: 141900 }
+      if (path === 'contexto') return { ok: true, contexto: 'CATÁLOGO DE PRUEBA' }
       return { ok: true }
     },
     download: async () => ({ buffer: Buffer.from('x'), mime: 'image/jpeg' })
@@ -159,4 +160,16 @@ test('comprobante tras reinicio del proceso: se recupera del historial y se vuel
   const call = s.wpCalls.find(([p]) => p === 'comprobante')
   assert.equal(call[1].archivo_b64, Buffer.from('pdf').toString('base64'))
   assert.match(call[1].resumen, /Nequi \$ 50\.000/)
+})
+
+test('ficha del negocio: va en el system con caché y se pide una sola vez', async () => {
+  const s = setup({ seller: ['hola', 'otra'] })
+  const call = s.agent // la ficha la sirve el falso de la tienda en "contexto"
+  await call.onMessage(msg('hola'))
+  await call.onMessage(msg('¿y en negro?'))
+  const sys = s.sellerReqs[0].system
+  assert.equal(sys.length, 2)
+  assert.match(sys[1].text, /CATÁLOGO DE PRUEBA/)
+  assert.deepEqual(sys[1].cache_control, { type: 'ephemeral' })
+  assert.equal(s.wpCalls.filter(([p]) => p === 'contexto').length, 1)
 })
