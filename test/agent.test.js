@@ -17,6 +17,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
     call: async (path, body) => {
       wpCalls.push([path, body])
       if (path === 'chat/leer') return { ok: true, chat }
+      if (path === 'chat/guardar') chat.historial.push(...body.mensajes)
       if (path === 'pedido') return { ok: true, pedido: '15200', total: 141900 }
       if (path === 'contexto') return { ok: true, contexto: 'CATÁLOGO DE PRUEBA' }
       return { ok: true }
@@ -217,4 +218,31 @@ test('diseño (logo): no pasa a persona; se guarda en el pedido como diseño', a
   assert.equal(call[1].archivo_b64, Buffer.from('logo').toString('base64'))
   assert.ok(!s.wpCalls.some(([p]) => p === 'chat/humano'), 'sigue atendiendo el agente')
   assert.ok(s.sentTexts.some(t => /vista previa/.test(t)))
+})
+
+test('espera: dos mensajes seguidos → una sola respuesta con los dos', async () => {
+  const ca = createAgent
+  const reqs = []
+  const chat = { estado: 'bot', historial: [] }
+  const sent = []
+  const agent = ca({
+    anthropic: { messages: { create: async () => ({ content: [{ type: 'text', text: 'normal' }] }) }, beta: { messages: { create: async req => { reqs.push(req); return { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Hola 👋' }], usage: { input_tokens: 10, output_tokens: 5 } } } } } },
+    wp: { call: async (p, b) => { if (p === 'chat/leer') return { ok: true, chat }; if (p === 'chat/guardar') chat.historial.push(...b.mensajes); return { ok: true } }, download: async () => ({}) },
+    wa: { sendText: async (to, t) => sent.push(t), markRead: () => {} },
+    config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low', waitMs: 50 },
+    log: { error () {} }
+  })
+  await agent.onMessage(msg('hola'))
+  await agent.onMessage(msg('quiero una billetera'))
+  await new Promise(r => setTimeout(r, 150))
+  assert.equal(reqs.length, 1)
+  assert.match(JSON.stringify(reqs[0].messages), /hola.*quiero una billetera/s)
+  assert.deepEqual(sent, ['Hola 👋'])
+  assert.deepEqual(chat.historial.at(-1).uso, { in: 10, cr: 0, cw: 0, out: 5 })
+})
+
+test('foto enviada: queda en el historial para no repetir ni inventar', async () => {
+  const s = setup({ seller: [toolUse('enviar_foto', { url: 'https://niebla.com.co/x.jpg', pie: 'Versátil café' }), 'Ahí va'] })
+  await s.agent.onMessage(msg('foto?'))
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/guardar' && b.mensajes.some(m => m.texto === '[Foto enviada: Versátil café]')))
 })
