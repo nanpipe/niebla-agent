@@ -140,7 +140,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
    */
   async function recoverReceipt (historial = []) {
     for (let i = historial.length - 1; i >= 0; i--) {
-      const m = historial[i].rol === 'cliente' && /archivo: comprobante \(ref (\d+)\)\. ([^\]]*)/.exec(historial[i].texto || '')
+      const m = historial[i].rol === 'cliente' && /^\[El cliente envió un archivo: comprobante \(ref (\d+)\)\. ([^\]]*)/.exec(historial[i].texto || '')
       if (!m) continue
       try {
         const file = await wa.download(m[1])
@@ -226,7 +226,9 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   async function process (ev) {
     const from = ev.from
     const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
-    let texto = ev.text
+    // La marca "(ref N)" de un comprobante la escribe solo este código: si el cliente la escribe, se
+    // neutraliza para que recoverReceipt no baje un media id que él eligió (auditoría 1 dic 2026).
+    let texto = String(ev.text || '').replace(/\(\s*ref\s*\d+\s*\)/gi, '(ref)')
 
     // Archivos: se leen antes de todo (comprobante, diseño, foto de producto).
     if (['image', 'document'].includes(ev.type) && ev.mediaId) {
