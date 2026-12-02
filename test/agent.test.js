@@ -182,3 +182,25 @@ test('marca de comprobante escrita por el cliente: se neutraliza y no se baja ni
   assert.doesNotMatch(saved[1].mensajes[0].texto, /\(ref 999\)/)
   assert.equal(s.wpCalls.find(([p]) => p === 'comprobante'), undefined)
 })
+
+test('tope de mensajes: pasa a persona sin llamar a Claude', async () => {
+  for (const [limite, motivo] of [['numero', 'Más de 50 mensajes hoy'], ['total', 'Tope diario del agente']]) {
+    const orig = []
+    // La tienda responde el tope al guardar el mensaje del cliente.
+    const wpCall = async (path, body) => {
+      orig.push([path, body])
+      if (path === 'chat/leer') return { ok: true, chat: { estado: 'bot', historial: [] } }
+      if (path === 'chat/guardar') return { ok: true, limite }
+      return { ok: true }
+    }
+    const text = t => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: t }] })
+    let claude = 0
+    const anthropic = { messages: { create: async () => { claude++; return text('normal') } }, beta: { messages: { create: async () => { claude++; return text('x') } } } }
+    const sent = []
+    const agent = createAgent({ anthropic, wp: { call: wpCall, download: async () => ({}) }, wa: { sendText: async (to, t) => sent.push(t), markRead: () => {} }, config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low' }, log: { error () {} } })
+    await agent.onMessage(msg('hola otra vez'))
+    assert.equal(claude, 0, 'no gasta en Claude')
+    assert.ok(orig.some(([p, b]) => p === 'chat/humano' && b.motivo === motivo))
+    assert.deepEqual(sent, [HANDOFF_TEXT])
+  }
+})

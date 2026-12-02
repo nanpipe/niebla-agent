@@ -250,9 +250,15 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
       texto = `[mensaje tipo ${ev.type}]`
     }
 
-    await save(from, [{ rol: 'cliente', texto }])
+    const saved = await save(from, [{ rol: 'cliente', texto }])
     if (chat.estado === 'humano') return // lo atiende el equipo
     wa.markRead(ev.id)
+
+    // Topes de gasto (los cuenta la tienda): 50 mensajes por número al día, y un total diario.
+    const limite = saved && saved.limite
+    if (limite) {
+      return handoff(from, limite === 'total' ? 'Tope diario del agente' : 'Más de 50 mensajes hoy', texto.slice(0, 500))
+    }
 
     const kind = ev.type === 'text' ? await classify(texto) : 'normal'
     if (kind === 'baja') {
