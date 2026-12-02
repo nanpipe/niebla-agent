@@ -22,7 +22,7 @@ const ITEMS = {
     id: { type: 'integer', description: '[id] del producto en la FICHA' },
     opcion: str('Opciones elegidas tal cual en la FICHA, separadas por " / ", p. ej. "Dorado / Sin monedero". Vacío si no tiene opciones'),
     cantidad: { type: 'integer' },
-    grabado: obj({ tipo: { type: 'string', enum: ['costado', 'texto'] }, texto: str('Texto exacto a grabar'), tipografia: str('Tipografía elegida, tal cual sale en la FICHA') }, ['tipo', 'texto'])
+    grabado: obj({ tipo: { type: 'string', enum: ['costado', 'texto', 'imagen', 'foto'] }, texto: str('costado/texto: texto exacto a grabar. imagen/foto: qué es y dónde va (el archivo se adjunta con adjuntar_diseno)'), tipografia: str('Tipografía elegida, tal cual sale en la FICHA') }, ['tipo', 'texto'])
   }, ['id', 'cantidad'])
 }
 
@@ -44,8 +44,9 @@ const TOOLS = [
   { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula).', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
   { name: 'rastrear_pedido', description: 'Etapa y envío de un pedido con número de pedido + cédula.', input_schema: obj({ pedido: str(''), cedula: str('') }, ['pedido', 'cedula']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Si el pedido no es de este chat') }, ['pedido']) },
+  { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
   { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
-  { name: 'pasar_a_persona', description: 'Pasa el chat a una persona del equipo y deja de responder.', input_schema: obj({ motivo: str('Reclamo, Diseño especial, Pide persona, Sin respuesta…'), resumen: str('Lo que pidió el cliente y datos útiles, en 2-4 líneas') }, ['motivo', 'resumen']) }
+  { name: 'pasar_a_persona', description: 'Pasa el chat a una persona del equipo y deja de responder.', input_schema: obj({ motivo: str('Reclamo, Pide persona, Sin respuesta…'), resumen: str('Lo que pidió el cliente y datos útiles, en 2-4 líneas') }, ['motivo', 'resumen']) }
 ]
 
 /**
@@ -55,6 +56,7 @@ const TOOLS = [
 function createAgent ({ anthropic, wp, wa, config, log = console }) {
   const queues = new Map() // wa → promesa: un mensaje a la vez por chat
   const pending = new Map() // wa → { b64, mime, resumen, at } último comprobante sin pedido
+  const designs = new Map() // wa → { b64, resumen, at } último diseño para grabar sin pedido
   let ficha = { text: '', at: 0 }
 
   /** Ficha del negocio (catálogo, opciones con stock, tienda). Si falla, sigue la anterior o ninguna. */
@@ -168,6 +170,13 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (r.ok) pending.delete(from)
         return r
       }
+      case 'adjuntar_diseno': {
+        const d = designs.get(from)
+        if (!d || Date.now() - d.at > PENDING_TTL) return { ok: false, error: 'No hay un diseño reciente en este chat. Pide que envíe la imagen por aquí.' }
+        const r = await wp.call('comprobante', { pedido: input.pedido, wa: from, archivo_b64: d.b64, resumen: d.resumen, tipo: 'diseno' })
+        if (r.ok) designs.delete(from)
+        return r
+      }
       case 'enviar_foto': {
         await wa.sendImage(from, input.url, input.pie, wp.download)
         state.photos++
@@ -237,6 +246,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
         const seen = await readFile(file.buffer, file.mime)
         if (seen.tipo === 'comprobante') pending.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
+        if (seen.tipo === 'diseno') designs.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
         const ref = seen.tipo === 'comprobante' ? ` (ref ${ev.mediaId})` : ''
         texto = `[El cliente envió un archivo: ${seen.tipo}${ref}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
       } catch (e) {

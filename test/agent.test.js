@@ -204,3 +204,17 @@ test('tope de mensajes: pasa a persona sin llamar a Claude', async () => {
     assert.deepEqual(sent, [HANDOFF_TEXT])
   }
 })
+
+test('diseño (logo): no pasa a persona; se guarda en el pedido como diseño', async () => {
+  const s = setup({
+    helper: ['tipo: diseno\nresumen: Logo de una cafetería en negro'],
+    seller: [toolUse('adjuntar_diseno', { pedido: '15200' }), 'Listo, la diseñadora te manda una vista previa antes de grabar'],
+    files: { d1: { buffer: Buffer.from('logo'), mime: 'image/png' } }
+  })
+  await s.agent.onMessage(msg('este es el logo para el pedido 15200', { type: 'image', mediaId: 'd1' }))
+  const call = s.wpCalls.find(([p]) => p === 'comprobante')
+  assert.equal(call[1].tipo, 'diseno')
+  assert.equal(call[1].archivo_b64, Buffer.from('logo').toString('base64'))
+  assert.ok(!s.wpCalls.some(([p]) => p === 'chat/humano'), 'sigue atendiendo el agente')
+  assert.ok(s.sentTexts.some(t => /vista previa/.test(t)))
+})
