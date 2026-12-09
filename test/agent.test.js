@@ -246,3 +246,14 @@ test('foto enviada: queda en el historial para no repetir ni inventar', async ()
   await s.agent.onMessage(msg('foto?'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/guardar' && b.mensajes.some(m => m.texto === '[Foto enviada: Versátil café]')))
 })
+
+test('historial: solo las últimas 48 h; lo anterior solo con ver_historial_anterior', async () => {
+  const viejo = Math.floor(Date.now() / 1000) - 7 * 86400
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: 'pedido viejo 15406', ts: viejo }, { rol: 'agente', texto: 'listo el 15406', ts: viejo }] },
+    seller: [toolUse('ver_historial_anterior', {}), 'Sí, la semana pasada hablamos del 15406']
+  })
+  await s.agent.onMessage(msg('¿qué hablamos la otra vez?'))
+  assert.doesNotMatch(JSON.stringify(s.sellerReqs[0].messages), /15406/)
+  assert.match(JSON.stringify(s.sellerReqs[1].messages), /pedido viejo 15406/)
+})

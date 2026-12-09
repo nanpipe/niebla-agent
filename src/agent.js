@@ -6,6 +6,7 @@ const { maskPhone } = require('./meta')
 const MAX_TOOL_TURNS = 8
 const FICHA_TTL = 10 * 60 * 1000 // la tienda la regenera cada 10 min
 const PENDING_TTL = 6 * 3600 * 1000 // un comprobante espera 6 h a que digan de qué pedido es
+const HISTORY_WINDOW = 48 * 3600 * 1000 // el agente retoma solo las últimas 48 h (dueño, 9 dic 2026)
 const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
 
 const HANDOFF_TEXT = 'Te paso con una persona del equipo para ayudarte mejor. Te escribimos por aquí en cuanto podamos 🤍'
@@ -49,6 +50,7 @@ const TOOLS = [
   { name: 'rastrear_pedido', description: 'Etapa y envío de un pedido con número de pedido + cédula.', input_schema: obj({ pedido: str(''), cedula: str('') }, ['pedido', 'cedula']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Si el pedido no es de este chat') }, ['pedido']) },
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
+  { name: 'ver_historial_anterior', description: 'Mensajes de este chat de hace más de 48 horas. Úsala SOLO si el cliente pide retomar o revisar lo que hablaron antes.', input_schema: obj({}) },
   { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
   { name: 'pasar_a_persona', description: 'Pasa el chat a una persona del equipo y deja de responder.', input_schema: obj({ motivo: str('Reclamo, Pide persona, Sin respuesta…'), resumen: str('Lo que pidió el cliente y datos útiles, en 2-4 líneas') }, ['motivo', 'resumen']) }
 ]
@@ -181,6 +183,10 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (r.ok) designs.delete(from)
         return r
       }
+      case 'ver_historial_anterior': {
+        const old = (state.older || []).slice(-40).map(m => `[${m.rol}] ${m.texto}`)
+        return old.length ? { ok: true, mensajes: old } : { ok: true, mensajes: [], nota: 'No hay mensajes anteriores a 48 horas.' }
+      }
       case 'enviar_foto': {
         await wa.sendImage(from, input.url, input.pie, wp.download)
         state.photos++
@@ -196,9 +202,9 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     }
   }
 
-  async function sell (from, historial) {
+  async function sell (from, historial, older = []) {
     const messages = toMessages(historial)
-    const state = { handedOff: false, photos: 0, sent: [], historial, uso: { in: 0, cr: 0, cw: 0, out: 0 } }
+    const state = { handedOff: false, photos: 0, sent: [], historial, older, uso: { in: 0, cr: 0, cw: 0, out: 0 } }
     if (!messages.length) return { text: '', state, failed: true }
     const system = [{ type: 'text', text: SELLER, cache_control: { type: 'ephemeral' } }]
     const text = await getFicha()
@@ -301,7 +307,10 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   async function respond (from) {
     const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
     if (chat.estado === 'humano') return
-    const out = await sell(from, chat.historial || [])
+    const all = chat.historial || []
+    const since = Date.now() - HISTORY_WINDOW
+    const recent = all.filter(m => !m.ts || m.ts * 1000 >= since)
+    const out = await sell(from, recent, all.filter(m => m.ts && m.ts * 1000 < since))
     if (out.failed || (!out.text && !out.state.photos && !out.state.handedOff)) {
       return handoff(from, 'El agente no pudo responder', '')
     }
