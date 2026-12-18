@@ -1,7 +1,7 @@
 'use strict'
 
 const Anthropic = require('@anthropic-ai/sdk')
-const { loadConfig, shouldHandle } = require('./src/config')
+const { loadConfig, shouldHandle, applyRemote } = require('./src/config')
 const { createApp } = require('./src/app')
 const { createWp } = require('./src/wp')
 const { createWhatsapp } = require('./src/whatsapp')
@@ -49,9 +49,19 @@ const app = createApp(config, {
   }
 })
 
+// Interruptor de la tienda cada minuto (si la tienda no responde, sigue el último modo leído).
+const syncMode = () => wp.call('modo', {}).then(r => {
+  const before = config.mode
+  if (r && r.ok) applyRemote(config, r)
+  if (config.mode !== before) console.log(`modo ${before} → ${config.mode}`)
+}).catch(e => console.error('modo:', e.message))
+syncMode()
+setInterval(syncMode, 60 * 1000).unref()
+
 // Seguimientos (1 h, 6 h, 23 h) cada 10 min; la tienda decide a quién y respeta el horario 7 a. m.–7 p. m.
-if (config.mode !== 'off') {
-  setInterval(() => agent.followUps(wa => shouldHandle(config, wa)).catch(e => console.error('seguimientos:', e.message)), 10 * 60 * 1000).unref()
-}
+setInterval(() => {
+  if (config.mode === 'off') return
+  agent.followUps(wa => shouldHandle(config, wa)).catch(e => console.error('seguimientos:', e.message))
+}, 10 * 60 * 1000).unref()
 
 app.listen(config.port, () => console.log(`Servidor corriendo en puerto ${config.port} (modo ${config.mode})`))
