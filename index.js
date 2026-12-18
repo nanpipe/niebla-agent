@@ -38,6 +38,8 @@ const app = createApp(config, {
   onEcho: async ev => {
     if (sent.has(ev.id) || !shouldHandle(config, ev.to)) return
     await wp.call('chat/guardar', { wa: ev.to, mensajes: [{ rol: 'equipo', texto: '(respondió el equipo desde la app)' }] })
+    // Pausa el bot en ese chat (12 h, se renueva con cada mensaje del equipo); sin correo al equipo.
+    await wp.call('chat/humano', { wa: ev.to, motivo: 'Atiende el equipo desde la app', silencioso: true })
   }
 })
 
