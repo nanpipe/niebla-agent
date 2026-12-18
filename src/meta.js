@@ -4,7 +4,7 @@
  * Lee el webhook de WhatsApp Cloud API (con Coexistencia) y devuelve eventos simples.
  *
  *  - { kind: 'message', id, from, type, text, mediaId, mime, ts }  mensaje del cliente
- *  - { kind: 'echo', id, to, ts }  mensaje enviado desde la app WhatsApp Business (equipo)
+ *  - { kind: 'echo', id, to, ts, texto }  mensaje enviado desde la app WhatsApp Business (equipo)
  *  - { kind: 'status', id, status, to } estado de un mensaje que mandamos
  *  - { kind: 'history', id, wa, mensajes[], progress } historial de la app (sincronización única)
  */
@@ -37,7 +37,8 @@ function parseWebhook (body) {
         }
       } else if (change.field === 'smb_message_echoes') {
         for (const e of v.message_echoes || []) {
-          out.push({ kind: 'echo', id: String(e.id || ''), to: digits(e.to), ts: Number(e.timestamp) || 0 })
+          const texto = e.type === 'text' ? (e.text && e.text.body) || '' : `[${e.type || 'mensaje'}]${e[e.type] && e[e.type].caption ? ' ' + e[e.type].caption : ''}`
+          out.push({ kind: 'echo', id: String(e.id || ''), to: digits(e.to), ts: Number(e.timestamp) || 0, texto })
         }
       }
     }
