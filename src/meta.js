@@ -6,6 +6,7 @@
  *  - { kind: 'message', id, from, type, text, mediaId, mime, ts }  mensaje del cliente
  *  - { kind: 'echo', id, to, ts }  mensaje enviado desde la app WhatsApp Business (equipo)
  *  - { kind: 'status', id, status, to } estado de un mensaje que mandamos
+ *  - { kind: 'history', id, wa, mensajes[], progress } historial de la app (sincronización única)
  */
 function parseWebhook (body) {
   const out = []
@@ -17,6 +18,22 @@ function parseWebhook (body) {
         for (const m of v.messages || []) out.push(message(m))
         for (const s of v.statuses || []) {
           out.push({ kind: 'status', id: String(s.id || ''), status: String(s.status || ''), to: digits(s.recipient_id) })
+        }
+      } else if (change.field === 'history') {
+        // Historial de la app (Coexistencia, hasta 180 días): un evento por conversación y bloque.
+        for (const h of v.history || []) {
+          if (h.errors) out.push({ kind: 'history_error', id: `herr:${(h.errors[0] || {}).code}`, code: (h.errors[0] || {}).code })
+          const md = h.metadata || {}
+          for (const t of h.threads || []) {
+            const wa = digits(t.id)
+            const mensajes = (t.messages || []).map(m => ({
+              mid: String(m.id || ''),
+              rol: digits(m.from) === wa ? 'cliente' : 'equipo',
+              texto: m.type === 'text' ? (m.text && m.text.body) || '' : `[${m.type}]${m[m.type] && m[m.type].caption ? ' ' + m[m.type].caption : ''}`,
+              ts: Number(m.timestamp) || 0
+            }))
+            out.push({ kind: 'history', id: `h:${wa}:${md.phase}:${md.chunk_order}:${mensajes.length}`, wa, mensajes, progress: md.progress })
+          }
         }
       } else if (change.field === 'smb_message_echoes') {
         for (const e of v.message_echoes || []) {

@@ -5,7 +5,7 @@ const { verifyMetaSignature, safeEqual } = require('./signature')
 const { parseWebhook, maskPhone } = require('./meta')
 const { shouldHandle } = require('./config')
 
-const MAX_BODY = '1mb'
+const MAX_BODY = '25mb' // el historial de Coexistencia puede traer miles de mensajes en un webhook
 const SEEN_MAX = 5000
 
 /**
@@ -16,6 +16,7 @@ function createApp (config, deps = {}) {
   const log = deps.log || console
   const onMessage = deps.onMessage || (async () => {})
   const onEcho = deps.onEcho || (async () => {})
+  const onHistory = deps.onHistory || (async () => {})
   const seen = new Set() // Meta reintenta: cada id se procesa una sola vez
 
   const app = express()
@@ -52,7 +53,9 @@ function createApp (config, deps = {}) {
       seen.add(ev.id)
       if (seen.size > SEEN_MAX) seen.delete(seen.values().next().value)
 
-      if (ev.kind === 'echo') {
+      if (ev.kind === 'history' || ev.kind === 'history_error') {
+        Promise.resolve(onHistory(ev)).catch(err => log.error('historial', err && err.message))
+      } else if (ev.kind === 'echo') {
         Promise.resolve(onEcho(ev)).catch(err => log.error('echo', err && err.message))
       } else if (ev.kind === 'message') {
         if (!shouldHandle(config, ev.from)) continue

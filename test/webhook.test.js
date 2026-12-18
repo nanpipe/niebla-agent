@@ -141,3 +141,20 @@ test('shouldHandle y maskPhone', () => {
   assert.equal(shouldHandle(loadConfig({ AGENT_MODE: 'raro' }), TEAM), false)
   assert.equal(maskPhone('573001112233'), '…2233')
 })
+
+test('historial de Coexistencia: un evento por chat con roles', () => {
+  const { parseWebhook } = require('../src/meta')
+  const body = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'history', value: { metadata: { display_phone_number: '573043448579' }, history: [{ metadata: { phase: 0, chunk_order: 1, progress: 55 }, threads: [{ id: '573001112233', messages: [
+    { from: '573043448579', id: 'w1', timestamp: '1739230955', type: 'text', text: { body: 'Hola, ¿en qué te ayudo?' } },
+    { from: '573001112233', id: 'w2', timestamp: '1739230970', type: 'text', text: { body: 'Precio versátil' } },
+    { from: '573001112233', id: 'w3', timestamp: '1739230980', type: 'media_placeholder' }
+  ] }] }] } }] }] }
+  const ev = parseWebhook(body)
+  assert.equal(ev.length, 1)
+  assert.equal(ev[0].kind, 'history')
+  assert.equal(ev[0].wa, '573001112233')
+  assert.deepEqual(ev[0].mensajes.map(m => m.rol), ['equipo', 'cliente', 'cliente'])
+  assert.equal(ev[0].mensajes[2].texto, '[media_placeholder]')
+  const err = parseWebhook({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'history', value: { history: [{ errors: [{ code: 2593109 }] }] } }] }] })
+  assert.equal(err[0].kind, 'history_error')
+})

@@ -34,6 +34,14 @@ const agent = createAgent({
 
 const app = createApp(config, {
   onMessage: ev => agent.onMessage(ev),
+  // Historial de la app (una sola vez): se archiva en la tienda para que Bruma aprenda de los chats del equipo.
+  onHistory: async ev => {
+    if (ev.kind === 'history_error') return console.error('historial no compartido, código', ev.code)
+    console.log(`historial: ${ev.mensajes.length} mensajes de un chat (progreso ${ev.progress}%)`)
+    for (let i = 0; i < ev.mensajes.length; i += 300) {
+      await wp.call('chat/archivo', { wa: ev.wa, mensajes: ev.mensajes.slice(i, i + 300) })
+    }
+  },
   // Alguien del equipo escribió desde la app (Coexistencia): el agente se calla en ese chat.
   onEcho: async ev => {
     if (sent.has(ev.id) || !shouldHandle(config, ev.to)) return
