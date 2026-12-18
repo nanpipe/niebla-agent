@@ -10,6 +10,10 @@ const HISTORY_WINDOW = 48 * 3600 * 1000 // el agente retoma solo las últimas 48
 const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
 
 const HANDOFF_TEXT = 'Te paso con una persona del equipo para ayudarte mejor. Te escribimos por aquí en cuanto podamos 🤍'
+const DESIGN_OK_TEXT = '¡Gracias por confirmar tu diseño! 🤍 Ya le aviso al equipo para pasarlo a producción.'
+// shortcut: se mira el último mensaje del equipo, no el mensaje exacto al que reaccionó (no se guardan ids).
+const DESIGN_ASK = /confirm\w*\s+(el|tu)\s+dise[ñn]o|dise[ñn]o.{0,40}aprob/i
+const POSITIVE = /👍|❤|🤍|♥|😍|🥰|🙌|👌|💯|✅|🔥|👏/u
 const AUDIO_TEXT = 'Todavía no puedo escuchar audios 🙈 ¿Me lo escribes, porfa?'
 const STOP_TEXT = 'Listo, no te enviaremos más mensajes automáticos. Si nos necesitas, aquí estamos.'
 // Seguimientos dentro de la ventana de 24 h (la tienda decide cuándo toca cada uno: chat/seguimientos).
@@ -92,6 +96,14 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return next
   }
 
+  // Si la tienda no responde (caída, tope de consultas) no se sabe si el equipo está en el chat: Bruma se calla.
+  async function readChat (from) {
+    const r = await wp.call('chat/leer', { wa: from })
+    if (r && r.chat) return r.chat
+    log.error(`leer ${maskPhone(from)}:`, (r && r.error) || 'sin respuesta')
+    return null
+  }
+
   const save = (from, mensajes) => wp.call('chat/guardar', { wa: from, mensajes }).catch(e => log.error('guardar', e.message))
 
   async function reply (from, text) {
@@ -99,9 +111,9 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     await save(from, [{ rol: 'agente', texto: text }])
   }
 
-  async function handoff (from, motivo, resumen) {
+  async function handoff (from, motivo, resumen, text = HANDOFF_TEXT) {
     await wp.call('chat/humano', { wa: from, motivo, resumen })
-    await reply(from, HANDOFF_TEXT)
+    await reply(from, text)
   }
 
   // Ayudantes baratos (Haiku): sin razonamiento, respuesta de una o dos líneas.
@@ -265,7 +277,20 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   /** Guarda el mensaje y decide lo urgente (baja, reclamo, topes). true = hay que responder. */
   async function ingest (ev) {
     const from = ev.from
-    const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
+    const chat = await readChat(from)
+    if (!chat) return false
+    // Reacciones: se guardan, no se responden. Única excepción: aprueba con 👍/❤️ el diseño que mandó el equipo.
+    if (ev.type === 'reaction') {
+      if (!ev.text) return false // quitó la reacción
+      await save(from, [{ rol: 'cliente', texto: `[reaccionó ${ev.text}]` }])
+      if (chat.estado === 'humano') return false
+      const last = [...(chat.historial || [])].reverse().find(m => m.rol !== 'cliente')
+      if (last && last.rol === 'equipo' && DESIGN_ASK.test(last.texto) && POSITIVE.test(ev.text)) {
+        await handoff(from, 'Aprobó el diseño con una reacción', `Reaccionó ${ev.text} al diseño`, DESIGN_OK_TEXT)
+      }
+      return false
+    }
+
     // La marca "(ref N)" de un comprobante la escribe solo este código: si el cliente la escribe, se
     // neutraliza para que recoverReceipt no baje un media id que él eligió (auditoría 1 dic 2026).
     let texto = String(ev.text || '').replace(/\(\s*ref\s*\d+\s*\)/gi, '(ref)')
@@ -326,7 +351,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
 
   /** Responde con todo lo que el cliente mandó (ya guardado en la tienda). */
   async function respond (from) {
-    const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
+    const chat = await readChat(from)
+    if (!chat) return
     if (chat.estado === 'humano') return
     const all = chat.historial || []
     const since = Date.now() - HISTORY_WINDOW
@@ -343,7 +369,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
 
   /** Seguimiento n (1 a 3) a un cliente que dejó de responder. El agente puede decidir NO_ENVIAR. */
   async function followUp (from, etapa, horas) {
-    const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
+    const chat = await readChat(from)
+    if (!chat) return
     const all = chat.historial || []
     const last = all[all.length - 1]
     if (chat.estado === 'humano' || chat.stop || !last || last.rol !== 'agente' || !FOLLOW[etapa]) return

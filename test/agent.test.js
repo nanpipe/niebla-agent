@@ -294,3 +294,30 @@ test('pedidos del cliente van como contexto al vendedor', async () => {
   const sys = JSON.stringify((sellerReqs[0] || {}).system || [])
   assert.ok(sys.includes('#15700'), 'incluye el pedido')
 })
+
+test('tienda caída o con tope de consultas: Bruma se calla (no asume chat nuevo)', async () => {
+  const sent = []
+  let claude = 0
+  const anthropic = { messages: { create: async () => { claude++ } }, beta: { messages: { create: async () => { claude++ } } } }
+  const wp = { call: async () => ({ ok: false, error: 'Demasiadas consultas' }), download: async () => ({}) }
+  const agent = createAgent({ anthropic, wp, wa: { sendText: async (to, t) => sent.push(t), markRead: () => {} }, config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low' }, log: { error () {} } })
+  await agent.onMessage(msg('Mejor dicho ustedes son los que saben'))
+  assert.deepEqual(sent, [])
+  assert.equal(claude, 0)
+})
+
+test('reacción: se guarda y no se responde', async () => {
+  const s = setup({ chat: { estado: 'bot', historial: [{ rol: 'agente', texto: '¿Te gusta la Minimalista?' }] } })
+  await s.agent.onMessage(msg('😍', { type: 'reaction' }))
+  assert.deepEqual(s.sentTexts, [])
+  assert.equal(s.sellerReqs.length, 0)
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/guardar' && b.mensajes[0].texto === '[reaccionó 😍]'))
+})
+
+test('reacción 👍 al diseño que mandó el equipo: agradece y avisa al equipo', async () => {
+  const s = setup({ chat: { estado: 'bot', historial: [{ rol: 'equipo', texto: 'Hola, mi nombre es Laura y te escribo para confirmar el diseño' }] } })
+  await s.agent.onMessage(msg('👍🏻', { type: 'reaction' }))
+  assert.equal(s.sentTexts.length, 1)
+  assert.match(s.sentTexts[0], /confirmar tu diseño/)
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && /diseño/.test(b.motivo)))
+})

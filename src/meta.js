@@ -53,6 +53,7 @@ function message (m) {
   if (type === 'text') text = m.text?.body || ''
   else if (type === 'button') text = m.button?.text || ''
   else if (type === 'interactive') text = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || ''
+  else if (type === 'reaction') text = m.reaction?.emoji || ''
   else if (media.caption) text = media.caption
   return {
     kind: 'message',
