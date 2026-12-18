@@ -23,7 +23,7 @@ function createApp (config, deps = {}) {
   app.disable('x-powered-by')
 
   app.get('/', (req, res) => {
-    res.json({ status: 'Niebla Agent activo' })
+    res.json({ status: 'Niebla Agent activo', modo: config.mode, techo: config.envMode })
   })
 
   app.get('/webhook', (req, res) => {
