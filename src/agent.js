@@ -12,6 +12,12 @@ const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf
 const HANDOFF_TEXT = 'Te paso con una persona del equipo para ayudarte mejor. Te escribimos por aquí en cuanto podamos 🤍'
 const AUDIO_TEXT = 'Todavía no puedo escuchar audios 🙈 ¿Me lo escribes, porfa?'
 const STOP_TEXT = 'Listo, no te enviaremos más mensajes automáticos. Si nos necesitas, aquí estamos.'
+// Seguimientos dentro de la ventana de 24 h (la tienda decide cuándo toca cada uno: chat/seguimientos).
+const FOLLOW = {
+  1: 'Retoma con UN mensaje corto y cálido: resuelve la duda que pudo frenarlo o manda una foto que le ayude a decidir. Sin presión.',
+  2: 'UN mensaje corto con un motivo concreto para decidirse (personalización, tiempo de entrega, regalo), sin inventar descuentos.',
+  3: 'Último mensaje, suave: dile que le dejas todo a la mano y que te escriba cuando quiera. No vuelvas a insistir.'
+}
 const ERROR_TEXT = 'Uy, tuve un problema para responderte. Ya le aviso al equipo para que te escriba.'
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
@@ -320,6 +326,31 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     await save(from, [...out.state.sent.map(t => ({ rol: 'agente', texto: t })), { rol: 'agente', texto: out.text || '(sin texto)', uso }])
   }
 
+  /** Seguimiento n (1 a 3) a un cliente que dejó de responder. El agente puede decidir NO_ENVIAR. */
+  async function followUp (from, etapa, horas) {
+    const chat = (await wp.call('chat/leer', { wa: from })).chat || { estado: 'bot', historial: [] }
+    const all = chat.historial || []
+    const last = all[all.length - 1]
+    if (chat.estado === 'humano' || chat.stop || !last || last.rol !== 'agente' || !FOLLOW[etapa]) return
+    const since = Date.now() - HISTORY_WINDOW
+    const recent = all.filter(m => !m.ts || m.ts * 1000 >= since)
+    const nota = { rol: 'cliente', texto: `[AVISO INTERNO: no lo escribió el cliente] Seguimiento ${etapa} de 3: el cliente no responde hace ${horas} h. ${FOLLOW[etapa]} Si ya compró, dijo que no, se despidió o no estaba comprando, responde solo NO_ENVIAR.` }
+    const out = await sell(from, [...recent, nota])
+    const skip = out.failed || /NO_ENVIAR/.test(out.text) || (!out.text && !out.state.photos)
+    if (!skip && out.text) await wa.sendText(from, out.text)
+    if (skip && !out.state.photos) return
+    await save(from, [...out.state.sent.map(t => ({ rol: 'agente', texto: t })), { rol: 'agente', texto: skip ? '(seguimiento con foto)' : out.text, uso: out.state.uso, seg: etapa }])
+  }
+
+  /** Pide a la tienda los chats a los que les toca seguimiento y los manda (uno por chat, en su cola). */
+  async function followUps (allowed = () => true) {
+    const r = await wp.call('chat/seguimientos', {})
+    for (const c of (r && r.chats) || []) {
+      if (!allowed(c.wa)) continue
+      enqueue(c.wa, () => followUp(c.wa, c.etapa, c.horas).catch(e => log.error(`seguimiento ${maskPhone(c.wa)}:`, e.message)))
+    }
+  }
+
   const onError = from => async e => {
     log.error(`agente ${maskPhone(from)}:`, e.message)
     await wa.sendText(from, ERROR_TEXT).catch(() => {})
@@ -342,7 +373,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     }).catch(onError(from)))
   }
 
-  return { onMessage, toMessages, classify, readFile, sell, TOOLS }
+  return { onMessage, followUp, followUps, toMessages, classify, readFile, sell, TOOLS }
 }
 
 module.exports = { createAgent, HANDOFF_TEXT, STOP_TEXT, AUDIO_TEXT }

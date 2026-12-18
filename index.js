@@ -41,4 +41,9 @@ const app = createApp(config, {
   }
 })
 
+// Seguimientos (1 h, 6 h, 23 h) cada 10 min; la tienda decide a quién y respeta el horario 7 a. m.–7 p. m.
+if (config.mode !== 'off') {
+  setInterval(() => agent.followUps(wa => shouldHandle(config, wa)).catch(e => console.error('seguimientos:', e.message)), 10 * 60 * 1000).unref()
+}
+
 app.listen(config.port, () => console.log(`Servidor corriendo en puerto ${config.port} (modo ${config.mode})`))

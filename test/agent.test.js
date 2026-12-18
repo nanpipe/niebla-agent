@@ -257,3 +257,22 @@ test('historial: solo las últimas 48 h; lo anterior solo con ver_historial_ante
   assert.doesNotMatch(JSON.stringify(s.sellerReqs[0].messages), /15406/)
   assert.match(JSON.stringify(s.sellerReqs[1].messages), /pedido viejo 15406/)
 })
+
+test('seguimiento: manda y marca la etapa; NO_ENVIAR no manda nada', async () => {
+  for (const [reply, expectSent] of [['¿Te ayudo con algo más de la Versátil? 😊', true], ['NO_ENVIAR', false]]) {
+    const sent = []
+    const saved = []
+    const hist = [{ rol: 'cliente', texto: 'precio versátil?', ts: Math.floor(Date.now() / 1000) - 3700 }, { rol: 'agente', texto: 'Cuesta $143.900', ts: Math.floor(Date.now() / 1000) - 3600 }]
+    const wpCall = async (path, p) => {
+      if (path === 'chat/leer') return { chat: { estado: 'bot', historial: hist } }
+      if (path === 'chat/guardar') saved.push(...p.mensajes)
+      return { ok: true }
+    }
+    const anthropic = { beta: { messages: { create: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: reply }], usage: {} }) } } }
+    const agent = createAgent({ anthropic, wp: { call: wpCall }, wa: { sendText: async (to, t) => sent.push(t) }, config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low' }, log: { error () {} } })
+    await agent.followUp('573001112233', 1, 1)
+    assert.equal(sent.length, expectSent ? 1 : 0)
+    assert.equal(saved.length, expectSent ? 1 : 0)
+    if (expectSent) assert.equal(saved[0].seg, 1)
+  }
+})
