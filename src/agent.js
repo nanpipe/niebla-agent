@@ -1,6 +1,6 @@
 'use strict'
 
-const { SELLER, CLASSIFIER, READER } = require('./prompt')
+const { SELLER, CLASSIFIER, READER, CONTINUES } = require('./prompt')
 const { maskPhone } = require('./meta')
 
 const MAX_TOOL_TURNS = 8
@@ -283,16 +283,23 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
       texto = `[mensaje tipo ${ev.type}]`
     }
 
+    const sinHistorial = !(chat.historial || []).length // antes de guardar este mensaje
     const saved = await save(from, [{ rol: 'cliente', texto }])
     if (chat.estado === 'humano') return false // lo atiende el equipo
-    wa.markRead(ev.id)
-
     // Topes de gasto (los cuenta la tienda): 50 mensajes por número al día, y un total diario.
     const limite = saved && saved.limite
     if (limite) {
       await handoff(from, limite === 'total' ? 'Tope diario del agente' : 'Más de 50 mensajes hoy', texto.slice(0, 500))
       return false
     }
+
+    // Primer mensaje que ve de este chat y suena a conversación ya empezada con el equipo: no se mete.
+    if (sinHistorial && ev.type === 'text' && (await helper(CONTINUES, texto, 10)).toLowerCase().startsWith('continua')) {
+      await wp.call('chat/humano', { wa: from, motivo: 'Conversación que ya venía con el equipo', resumen: texto.slice(0, 300), silencioso: true })
+      return false
+    }
+
+    wa.markRead(ev.id)
 
     const kind = ev.type === 'text' ? await classify(texto) : 'normal'
     if (kind === 'baja') {

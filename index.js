@@ -44,7 +44,7 @@ const app = createApp(config, {
   },
   // Alguien del equipo escribió desde la app (Coexistencia): el agente se calla en ese chat.
   onEcho: async ev => {
-    if (sent.has(ev.id) || !shouldHandle(config, ev.to)) return
+    if (sent.has(ev.id)) return // la pausa se guarda en cualquier modo, para que esté lista al pasar a live
     await wp.call('chat/guardar', { wa: ev.to, mensajes: [{ rol: 'equipo', texto: '(respondió el equipo desde la app)' }] })
   }
 })

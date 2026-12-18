@@ -65,14 +65,14 @@ test('nota de voz: pide que escriba', async () => {
 })
 
 test('"no me escriban": quita permisos y confirma', async () => {
-  const s = setup({ helper: ['baja'] })
+  const s = setup({ helper: ['inicio', 'baja'] })
   await s.agent.onMessage(msg('no me escriban más'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/permiso' && b.avisos === false && b.marketing === false))
   assert.deepEqual(s.sentTexts, [STOP_TEXT])
 })
 
 test('reclamo: pasa a persona sin llamar al vendedor', async () => {
-  const s = setup({ helper: ['reclamo'] })
+  const s = setup({ helper: ['inicio', 'reclamo'] })
   await s.agent.onMessage(msg('me llegó rayada'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Reclamo'))
   assert.deepEqual(s.sentTexts, [HANDOFF_TEXT])
@@ -275,4 +275,13 @@ test('seguimiento: manda y marca la etapa; NO_ENVIAR no manda nada', async () =>
     assert.equal(saved.length, expectSent ? 1 : 0)
     if (expectSent) assert.equal(saved[0].seg, 1)
   }
+})
+
+test('chat sin historial que continúa una conversación del equipo: no responde y lo deja a una persona', async () => {
+  const { agent, wpCalls, sentTexts, sellerReqs } = setup({ helper: ['continua'] })
+  await agent.onMessage(msg('Transferencia Bancolombia'))
+  await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(sentTexts, [])
+  assert.equal(sellerReqs.length, 0)
+  assert.ok(wpCalls.some(([p, b]) => p === 'chat/humano' && b.silencioso === true))
 })
