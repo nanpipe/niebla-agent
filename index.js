@@ -59,9 +59,13 @@ syncMode()
 setInterval(syncMode, 60 * 1000).unref()
 
 // Seguimientos (1 h, 6 h, 23 h) cada 10 min; la tienda decide a quién y respeta el horario 7 a. m.–7 p. m.
-setInterval(() => {
+// Hostinger duerme el proceso tras 5 min sin tráfico (la tienda lo despierta con un toque periódico):
+// por eso también se revisa 30 s después de arrancar, no solo cada 10 min.
+const followTick = () => {
   if (config.mode === 'off') return
   agent.followUps(wa => shouldHandle(config, wa)).catch(e => console.error('seguimientos:', e.message))
-}, 10 * 60 * 1000).unref()
+}
+setTimeout(followTick, 30 * 1000).unref()
+setInterval(followTick, 10 * 60 * 1000).unref()
 
 app.listen(config.port, () => console.log(`Servidor corriendo en puerto ${config.port} (modo ${config.mode})`))
