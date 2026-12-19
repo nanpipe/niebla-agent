@@ -32,6 +32,9 @@ const agent = createAgent({
   }
 })
 
+// Mensaje de bienvenida que la app de WhatsApp Business manda sola (no se puede quitar por ahora).
+const isAutoGreeting = t => /pronto un asesor estar[aá] contigo/i.test(String(t || ''))
+
 const app = createApp(config, {
   onMessage: ev => agent.onMessage(ev),
   // Historial de la app (una sola vez): se archiva en la tienda para que Bruma aprenda de los chats del equipo.
@@ -45,6 +48,7 @@ const app = createApp(config, {
   // Alguien del equipo escribió desde la app (Coexistencia): el agente se calla en ese chat.
   onEcho: async ev => {
     if (sent.has(ev.id)) return // la pausa se guarda en cualquier modo, para que esté lista al pasar a live
+    if (isAutoGreeting(ev.texto)) return // saludo automático de la app Business: no es el equipo, Bruma sigue
     await wp.call('chat/guardar', { wa: ev.to, mensajes: [{ rol: 'equipo', texto: ev.texto || '(respondió el equipo desde la app)' }] })
   }
 })
