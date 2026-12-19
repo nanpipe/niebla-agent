@@ -184,3 +184,11 @@ test('números ignorados: Bruma no los atiende en ningún modo', () => {
   assert.equal(shouldHandle(c, '573001234567'), false)
   assert.equal(shouldHandle(c, '573009999999'), true)
 })
+
+test('mensaje sin from (usuario con BSUID): el número sale de contacts', () => {
+  const evs = parseWebhook({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    contacts: [{ wa_id: '573001112233', user_id: 'CO.123' }],
+    messages: [{ id: 'm1', from_user_id: 'CO.123', type: 'text', text: { body: 'hola' } }]
+  } }] }] })
+  assert.equal(evs[0].from, '573001112233')
+})

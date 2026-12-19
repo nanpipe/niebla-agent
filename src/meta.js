@@ -15,7 +15,7 @@ function parseWebhook (body) {
     for (const change of entry.changes || []) {
       const v = change.value || {}
       if (change.field === 'messages') {
-        for (const m of v.messages || []) out.push(message(m))
+        for (const m of v.messages || []) out.push(message(m, v.contacts))
         for (const s of v.statuses || []) {
           out.push({ kind: 'status', id: String(s.id || ''), status: String(s.status || ''), to: digits(s.recipient_id) })
         }
@@ -46,7 +46,15 @@ function parseWebhook (body) {
   return out.filter(e => e.id)
 }
 
-function message (m) {
+function message (m, contacts = []) {
+  // Con usuarios de WhatsApp (BSUID) a veces no llega `from`: se busca el número en contacts.
+  let from = digits(m.from)
+  if (!from) {
+    const uid = m.from_user_id || m.user_id || ''
+    const c = (contacts || []).find(c => uid && c.user_id === uid) || (contacts || []).find(c => c.wa_id) || {}
+    from = digits(c.wa_id)
+    if (!from) console.error('mensaje sin número; campos:', Object.keys(m).join(','), '| contacto:', Object.keys((contacts || [])[0] || {}).join(','))
+  }
   const type = String(m.type || '')
   const media = ['image', 'document', 'audio', 'video', 'sticker'].includes(type) ? (m[type] || {}) : {}
   let text = ''
@@ -58,7 +66,7 @@ function message (m) {
   return {
     kind: 'message',
     id: String(m.id || ''),
-    from: digits(m.from),
+    from,
     type,
     text: String(text).slice(0, 4000),
     mediaId: media.id ? String(media.id) : '',

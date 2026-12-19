@@ -321,3 +321,10 @@ test('reacción 👍 al diseño que mandó el equipo: agradece y avisa al equipo
   assert.match(s.sentTexts[0], /confirmar tu diseño/)
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && /diseño/.test(b.motivo)))
 })
+
+test('lo último ya lo contestó Bruma o el equipo: no llama a Claude (evita el error de prefill)', async () => {
+  const s = setup()
+  const out = await s.agent.sell(FROM, [{ rol: 'cliente', texto: 'hola' }, { rol: 'agente', texto: '¡Hola!' }])
+  assert.equal(out.nothing, true)
+  assert.equal(s.sellerReqs.length, 0)
+})
