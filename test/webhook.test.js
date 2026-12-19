@@ -176,3 +176,11 @@ test('interruptor web: manda el más restrictivo y suma equipos', () => {
   applyRemote(t, { modo: 'raro' })
   assert.equal(t.mode, 'test')
 })
+
+test('números ignorados: Bruma no los atiende en ningún modo', () => {
+  const { loadConfig, applyRemote, shouldHandle } = require('../src/config')
+  const c = loadConfig({ AGENT_MODE: 'live' })
+  applyRemote(c, { modo: 'live', equipo: [], ignorar: ['573001234567'] })
+  assert.equal(shouldHandle(c, '573001234567'), false)
+  assert.equal(shouldHandle(c, '573009999999'), true)
+})

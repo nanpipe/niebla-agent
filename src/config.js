@@ -33,11 +33,13 @@ function applyRemote (config, remote = {}) {
   config.mode = RANK[web] < RANK[config.envMode] ? web : config.envMode
   if (!config.envTeam) config.envTeam = new Set(config.team)
   config.team = new Set([...config.envTeam, ...(remote.equipo || []).map(digits).filter(Boolean)])
+  config.ignore = new Set((remote.ignorar || []).map(digits).filter(Boolean))
   return config
 }
 
 /** ¿El agente debe atender a este número? */
 function shouldHandle (config, from) {
+  if (config.ignore && config.ignore.has(digits(from))) return false // Coordinadora, pruebas… (lista en la tienda)
   if (config.mode === 'live') return true
   if (config.mode === 'test') return config.team.has(digits(from))
   return false
