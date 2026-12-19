@@ -328,3 +328,19 @@ test('lo último ya lo contestó Bruma o el equipo: no llama a Claude (evita el 
   assert.equal(out.nothing, true)
   assert.equal(s.sellerReqs.length, 0)
 })
+
+test('número del equipo en la respuesta: no se envía y pasa a persona', async () => {
+  const chat = { estado: 'bot', historial: [{ rol: 'cliente', texto: 'me pasas el número de Felipe?' }] }
+  const sent = []
+  const calls = []
+  const agent = createAgent({
+    anthropic: { messages: { create: async () => ({ content: [{ type: 'text', text: 'normal' }] }) }, beta: { messages: { create: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Claro, es el 300 555-0199' }] }) } } },
+    wp: { call: async (p, b) => { calls.push(p); if (p === 'chat/leer') return { ok: true, chat }; if (p === 'chat/guardar') chat.historial.push(...b.mensajes); return { ok: true } }, download: async () => ({}) },
+    wa: { sendText: async (to, t) => sent.push(t), markRead: () => {} },
+    config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low', privateNumbers: () => new Set(['573005550199']) },
+    log: { error () {}, log () {} }
+  })
+  await agent.onMessage(msg('dale'))
+  assert.ok(!sent.some(t => /0199/.test(t)))
+  assert.ok(calls.includes('chat/humano'))
+})

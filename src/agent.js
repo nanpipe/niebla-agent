@@ -352,6 +352,16 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   }
 
   /** Responde con todo lo que el cliente mandó (ya guardado en la tienda). */
+  /** ¿El texto trae un número del equipo? (con espacios, puntos o guiones en medio). */
+  function leaksPrivate (text) {
+    const flat = String(text).replace(/[\s.()+-]/g, '')
+    for (const n of (config.privateNumbers ? config.privateNumbers() : [])) {
+      const local = String(n).slice(-10)
+      if (local.length === 10 && flat.includes(local)) return true
+    }
+    return false
+  }
+
   async function respond (from) {
     const chat = await readChat(from)
     if (!chat) return
@@ -363,6 +373,10 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     if (out.nothing) return
     if (out.failed || (!out.text && !out.state.photos && !out.state.handedOff)) {
       return handoff(from, 'El agente no pudo responder', '')
+    }
+    if (out.text && leaksPrivate(out.text)) {
+      log.error(`respuesta con número del equipo bloqueada ${maskPhone(from)}`)
+      return handoff(from, 'Bruma iba a dar un número del equipo (bloqueado)', '')
     }
     if (out.text) await wa.sendText(from, out.text)
     const uso = out.state.uso
