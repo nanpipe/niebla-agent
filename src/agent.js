@@ -358,10 +358,12 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   /** Responde con todo lo que el cliente mandó (ya guardado en la tienda). */
   /** ¿El texto trae un número del equipo? (con espacios, puntos o guiones en medio). */
   function leaksPrivate (text) {
-    const flat = String(text).replace(/[\s.()+-]/g, '')
+    const strip = t => String(t).replace(/[\s.()+-]/g, '')
+    const flat = strip(text)
+    const official = strip(ficha.text) // datos de pago de la FICHA (Nequi/Daviplata) son oficiales aunque sean de alguien del equipo
     for (const n of (config.privateNumbers ? config.privateNumbers() : [])) {
       const local = String(n).slice(-10)
-      if (local.length === 10 && flat.includes(local)) return true
+      if (local.length === 10 && flat.includes(local) && !official.includes(local)) return true
     }
     return false
   }
