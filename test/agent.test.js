@@ -220,6 +220,18 @@ test('diseño (logo): no pasa a persona; se guarda en el pedido como diseño', a
   assert.ok(s.sentTexts.some(t => /vista previa/.test(t)))
 })
 
+test('dos diseños (escudo y luego pantallazo de la letra): se guardan los dos en el pedido', async () => {
+  const s = setup({
+    helper: ['tipo: diseno\nresumen: Escudo de fútbol', 'tipo: diseno\nresumen: Pantallazo de la letra elegida'],
+    seller: ['Recibí el escudo', toolUse('adjuntar_diseno', { pedido: '15200' }), 'Listo'],
+    files: { e1: { buffer: Buffer.from('escudo'), mime: 'image/jpeg' }, l1: { buffer: Buffer.from('letra'), mime: 'image/jpeg' } }
+  })
+  await s.agent.onMessage(msg('', { type: 'image', mediaId: 'e1' }))
+  await s.agent.onMessage(msg('', { type: 'image', mediaId: 'l1' }))
+  const files = s.wpCalls.filter(([p]) => p === 'comprobante').map(([, b]) => Buffer.from(b.archivo_b64, 'base64').toString())
+  assert.deepEqual(files, ['escudo', 'letra'])
+})
+
 test('espera: dos mensajes seguidos → una sola respuesta con los dos', async () => {
   const ca = createAgent
   const reqs = []

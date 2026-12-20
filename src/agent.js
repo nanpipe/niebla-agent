@@ -72,7 +72,7 @@ const TOOLS = [
 function createAgent ({ anthropic, wp, wa, config, log = console }) {
   const queues = new Map() // wa → promesa: un mensaje a la vez por chat
   const pending = new Map() // wa → { b64, mime, resumen, at } último comprobante sin pedido
-  const designs = new Map() // wa → { b64, resumen, at } último diseño para grabar sin pedido
+  const designs = new Map() // wa → [{ b64, resumen, at }] diseños para grabar sin pedido (escudo + pantallazo de letra, etc.)
   let ficha = { text: '', at: 0 }
 
   /** Ficha del negocio (catálogo, opciones con stock, tienda). Si falla, sigue la anterior o ninguna. */
@@ -202,11 +202,15 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         return r
       }
       case 'adjuntar_diseno': {
-        const d = designs.get(from)
-        if (!d || Date.now() - d.at > PENDING_TTL) return { ok: false, error: 'No hay un diseño reciente en este chat. Pide que envíe la imagen por aquí.' }
-        const r = await wp.call('comprobante', { pedido: input.pedido, wa: from, archivo_b64: d.b64, resumen: d.resumen, tipo: 'diseno' })
-        if (r.ok) designs.delete(from)
-        return r
+        const list = (designs.get(from) || []).filter(d => Date.now() - d.at <= PENDING_TTL)
+        if (!list.length) return { ok: false, error: 'No hay un diseño reciente en este chat. Pide que envíe la imagen por aquí.' }
+        let r
+        for (const d of list) {
+          r = await wp.call('comprobante', { pedido: input.pedido, wa: from, archivo_b64: d.b64, resumen: d.resumen, tipo: 'diseno' })
+          if (!r.ok) return r
+        }
+        designs.delete(from)
+        return { ...r, archivos: list.length }
       }
       case 'ver_historial_anterior': {
         const old = (state.older || []).slice(-40).map(m => `[${m.rol}] ${m.texto}`)
@@ -304,7 +308,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
         const seen = await readFile(file.buffer, file.mime)
         if (seen.tipo === 'comprobante') pending.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
-        if (seen.tipo === 'diseno') designs.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
+        if (seen.tipo === 'diseno') designs.set(from, [...(designs.get(from) || []), { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() }].slice(-5))
         const ref = seen.tipo === 'comprobante' ? ` (ref ${ev.mediaId})` : ''
         texto = `[El cliente envió un archivo: ${seen.tipo}${ref}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
       } catch (e) {
