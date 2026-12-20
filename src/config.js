@@ -39,6 +39,7 @@ function applyRemote (config, remote = {}) {
 
 /** ¿El agente debe atender a este número? */
 function shouldHandle (config, from) {
+  if (!from) return false
   if (config.ignore && config.ignore.has(digits(from))) return false // Coordinadora, pruebas… (lista en la tienda)
   if (config.mode === 'live') return true
   if (config.mode === 'test') return config.team.has(digits(from))

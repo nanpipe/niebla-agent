@@ -24,7 +24,8 @@ function createWhatsapp ({ token, phoneId, version = 'v23.0', fetchImpl = fetch,
     const data = await api(`/${phoneId}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to, ...payload })
+      // Usuarios con @ sin número: se les responde con su BSUID en `recipient` (no en `to`).
+      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...(/^\d+$/.test(to) ? { to } : { recipient: to }), ...payload })
     })
     const id = data?.messages?.[0]?.id
     if (id) onSent(id)

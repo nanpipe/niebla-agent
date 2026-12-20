@@ -192,3 +192,20 @@ test('mensaje sin from (usuario con BSUID): el número sale de contacts', () => 
   } }] }] })
   assert.equal(evs[0].from, '573001112233')
 })
+
+test('usuario con @ sin número: el chat usa su BSUID y se le responde con recipient', async () => {
+  const evs = parseWebhook({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    contacts: [{ user_id: 'CO.13491208655302741918', profile: { name: 'Gus' } }],
+    messages: [{ id: 'm2', from_user_id: 'CO.13491208655302741918', type: 'text', text: { body: 'hola' } }]
+  } }] }] })
+  assert.equal(evs[0].from, 'CO.13491208655302741918')
+  assert.equal(maskPhone(evs[0].from), '…1918')
+  const bodies = []
+  const { createWhatsapp } = require('../src/whatsapp')
+  const wa = createWhatsapp({ token: 't', phoneId: '1', fetchImpl: async (url, opt) => { bodies.push(JSON.parse(opt.body)); return { ok: true, json: async () => ({ messages: [{ id: 'x' }] }) } } })
+  await wa.sendText('CO.13491208655302741918', 'hola')
+  await wa.sendText('573001112233', 'hola')
+  assert.equal(bodies[0].recipient, 'CO.13491208655302741918')
+  assert.equal(bodies[0].to, undefined)
+  assert.equal(bodies[1].to, '573001112233')
+})

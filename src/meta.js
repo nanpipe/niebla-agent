@@ -17,7 +17,7 @@ function parseWebhook (body) {
       if (change.field === 'messages') {
         for (const m of v.messages || []) out.push(message(m, v.contacts))
         for (const s of v.statuses || []) {
-          out.push({ kind: 'status', id: String(s.id || ''), status: String(s.status || ''), to: digits(s.recipient_id) })
+          out.push({ kind: 'status', id: String(s.id || ''), status: String(s.status || ''), to: waId(s.recipient_id || s.recipient_user_id) })
         }
       } else if (change.field === 'history') {
         // Historial de la app (Coexistencia, hasta 180 días): un evento por conversación y bloque.
@@ -25,10 +25,10 @@ function parseWebhook (body) {
           if (h.errors) out.push({ kind: 'history_error', id: `herr:${(h.errors[0] || {}).code}`, code: (h.errors[0] || {}).code })
           const md = h.metadata || {}
           for (const t of h.threads || []) {
-            const wa = digits(t.id)
+            const wa = waId(t.id)
             const mensajes = (t.messages || []).map(m => ({
               mid: String(m.id || ''),
-              rol: digits(m.from) === wa ? 'cliente' : 'equipo',
+              rol: [digits(m.from), waId(m.from_user_id)].includes(wa) ? 'cliente' : 'equipo',
               texto: m.type === 'text' ? (m.text && m.text.body) || '' : `[${m.type}]${m[m.type] && m[m.type].caption ? ' ' + m[m.type].caption : ''}`,
               ts: Number(m.timestamp) || 0
             }))
@@ -38,7 +38,7 @@ function parseWebhook (body) {
       } else if (change.field === 'smb_message_echoes') {
         for (const e of v.message_echoes || []) {
           const texto = e.type === 'text' ? (e.text && e.text.body) || '' : `[${e.type || 'mensaje'}]${e[e.type] && e[e.type].caption ? ' ' + e[e.type].caption : ''}`
-          out.push({ kind: 'echo', id: String(e.id || ''), to: digits(e.to), ts: Number(e.timestamp) || 0, texto })
+          out.push({ kind: 'echo', id: String(e.id || ''), to: waId(e.to) || waId(e.to_user_id), ts: Number(e.timestamp) || 0, texto })
         }
       }
     }
@@ -47,13 +47,14 @@ function parseWebhook (body) {
 }
 
 function message (m, contacts = []) {
-  // Con usuarios de WhatsApp (BSUID) a veces no llega `from`: se busca el número en contacts.
+  // Quien escribe con nombre de usuario (@) puede llegar sin número: el número sale de contacts
+  // si Meta lo manda; si no, el chat se lleva con su BSUID (Meta acepta responderle con él).
   let from = digits(m.from)
   if (!from) {
     const uid = m.from_user_id || m.user_id || ''
     const c = (contacts || []).find(c => uid && c.user_id === uid) || (contacts || []).find(c => c.wa_id) || {}
-    from = digits(c.wa_id)
-    if (!from) console.error('mensaje sin número; campos:', Object.keys(m).join(','), '| contacto:', Object.keys((contacts || [])[0] || {}).join(','))
+    from = digits(c.wa_id) || waId(uid)
+    if (!from) console.error('mensaje sin número ni BSUID; campos:', Object.keys(m).join(','))
   }
   const type = String(m.type || '')
   const media = ['image', 'document', 'audio', 'video', 'sticker'].includes(type) ? (m[type] || {}) : {}
@@ -75,14 +76,22 @@ function message (m, contacts = []) {
   }
 }
 
+const BSUID = /^[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128}$/
+
+/** Número (solo dígitos) o BSUID de Meta (CO.123…) tal cual. */
+function waId (v) {
+  const s = String(v || '').trim()
+  return BSUID.test(s) ? s : digits(s)
+}
+
 function digits (v) {
   return String(v || '').replace(/\D+/g, '')
 }
 
 /** Para los registros: nunca el número completo. */
 function maskPhone (p) {
-  const d = digits(p)
+  const d = BSUID.test(String(p || '').trim()) ? String(p).trim() : digits(p)
   return d.length > 4 ? '…' + d.slice(-4) : '…'
 }
 
-module.exports = { parseWebhook, digits, maskPhone }
+module.exports = { waId, parseWebhook, digits, maskPhone }
