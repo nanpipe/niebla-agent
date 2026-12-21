@@ -34,7 +34,6 @@ function applyRemote (config, remote = {}) {
   if (!config.envTeam) config.envTeam = new Set(config.team)
   config.team = new Set([...config.envTeam, ...(remote.equipo || []).map(digits).filter(Boolean)])
   config.ignore = new Set((remote.ignorar || []).map(digits).filter(Boolean))
-  config.askTo = digits(remote.consultas || '') // a quién le pregunta Bruma sus dudas
   return config
 }
 

@@ -29,7 +29,6 @@ const agent = createAgent({
     helperModel: env.ANTHROPIC_HELPER_MODEL || 'claude-haiku-5-5',
     sellerEffort: env.ANTHROPIC_EFFORT || 'low',
     privateNumbers: () => config.team, // números del equipo: Bruma nunca los da
-    askTo: () => config.askTo || '', // número al que Bruma le pregunta (consultar_equipo)
     waitMs: env.REPLY_WAIT_MS === undefined ? 20000 : Number(env.REPLY_WAIT_MS) // espera antes de responder (mensajes en varias líneas)
   }
 })

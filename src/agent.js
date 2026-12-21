@@ -22,9 +22,6 @@ const FOLLOW = {
   2: 'UN mensaje corto con un motivo concreto para decidirse (personalización, tiempo de entrega, regalo), sin inventar descuentos.',
   3: 'Último mensaje, suave: dile que le dejas todo a la mano y que te escriba cuando quiera. No vuelvas a insistir.'
 }
-const ASK_WAIT = 30 * 60 * 1000 // sin respuesta del equipo en 30 min → pasa a persona
-const ASK_TEMPLATE = 'consulta_bruma' // plantilla de Meta para preguntar fuera de la ventana de 24 h
-const ASK_MARK = /^\[consulta:([^:\]]+):([^\]]+)\] ([\s\S]*)$/ // en el chat del que responde: [consulta:<wamid>:<chat del cliente>] pregunta
 const ERROR_TEXT = 'Uy, tuve un problema para responderte. Ya le aviso al equipo para que te escriba.'
 
 const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
@@ -65,7 +62,6 @@ const TOOLS = [
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
   { name: 'ver_historial_anterior', description: 'Mensajes de este chat de hace más de 48 horas. Úsala SOLO si el cliente pide retomar o revisar lo que hablaron antes.', input_schema: obj({}) },
   { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
-  { name: 'consultar_equipo', description: 'Pregunta por WhatsApp al equipo una duda puntual que la FICHA y las herramientas no responden. La respuesta te llega como aviso interno; si no responden en 30 min el chat pasa a una persona.', input_schema: obj({ pregunta: str('La duda en una o dos líneas, con el contexto que necesita el equipo (producto, lo que pide el cliente)') }, ['pregunta']) },
   { name: 'pasar_a_persona', description: 'Pasa el chat a una persona del equipo y deja de responder.', input_schema: obj({ motivo: str('Reclamo, Pide persona, Sin respuesta…'), resumen: str('Lo que pidió el cliente y datos útiles, en 2-4 líneas') }, ['motivo', 'resumen']) }
 ]
 
@@ -78,7 +74,6 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   const pending = new Map() // wa → { b64, mime, resumen, at } último comprobante sin pedido
   const designs = new Map() // wa → [{ b64, resumen, at }] diseños para grabar sin pedido (escudo + pantallazo de letra, etc.)
   let ficha = { text: '', at: 0 }
-  const asks = new Map() // wamid → { cliente, pregunta, at, done } consultas abiertas al equipo
 
   /** Ficha del negocio (catálogo, opciones con stock, tienda). Si falla, sigue la anterior o ninguna. */
   async function getFicha () {
@@ -162,7 +157,6 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   function toMessages (historial) {
     const msgs = []
     for (const h of historial) {
-      if (/^\[(consulta|respondida):/.test(h.texto || '')) continue // registro interno de consultas al equipo
       const role = h.rol === 'cliente' ? 'user' : 'assistant'
       const text = h.rol === 'equipo' ? `[Mensaje del equipo] ${h.texto}` : h.texto
       const last = msgs[msgs.length - 1]
@@ -228,7 +222,6 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         state.sent.push(`[Foto enviada: ${input.pie || String(input.url).split('/').pop()}]`)
         return { ok: true, nota: 'Foto entregada al cliente.' }
       }
-      case 'consultar_equipo': return askTeam(from, String(input.pregunta || '').trim(), state)
       case 'pasar_a_persona': {
         await wp.call('chat/humano', { wa: from, motivo: input.motivo, resumen: input.resumen })
         state.handedOff = true
@@ -377,75 +370,6 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return false
   }
 
-  /** Pregunta al equipo por WhatsApp. Texto normal si el que responde escribió en las últimas 24 h; si no, plantilla. */
-  async function askTeam (from, pregunta, state) {
-    const to = config.askTo ? config.askTo() : ''
-    if (!to || !pregunta) return { ok: false, error: 'No hay a quién preguntar: pasa a persona.' }
-    if (to === from) return { ok: false, error: 'No puedes consultarte a ti mismo: responde o pasa a persona.' }
-    const owner = await readChat(to)
-    const lastIn = Math.max(0, ...((owner && owner.historial) || []).filter(m => m.rol === 'cliente').map(m => Number(m.ts) || 0))
-    const open = Date.now() - lastIn * 1000 < 23.5 * 3600 * 1000
-    const id = open
-      ? await wa.sendText(to, `❓ Consulta de Bruma · chat ${from}\n\n${pregunta}\n\nResponde citando este mensaje.`)
-      : await wa.sendTemplate(to, ASK_TEMPLATE, [from, pregunta])
-    if (!id) return { ok: false, error: 'No se pudo enviar la consulta: pasa a persona.' }
-    asks.set(id, { cliente: from, pregunta, at: Date.now(), done: false })
-    await save(to, [{ rol: 'agente', texto: `[consulta:${id}:${from}] ${pregunta}` }])
-    state.sent.push(`[Consulté al equipo: ${pregunta}]`)
-    // shortcut: el plazo vive en memoria; si Hostinger reinicia el proceso, no hay paso automático a persona (la respuesta igual llega).
-    const t = setTimeout(() => enqueue(from, async () => {
-      const q = asks.get(id)
-      if (!q || q.done) return
-      asks.delete(id)
-      const chat = await readChat(from)
-      if (chat && chat.estado !== 'humano') await handoff(from, 'Consulta al equipo sin respuesta', pregunta)
-    }).catch(e => log.error('consulta vencida', e.message)), ASK_WAIT)
-    if (t.unref) t.unref()
-    return { ok: true, nota: 'Consulta enviada al equipo. Dile al cliente que lo estás confirmando y que le escribes apenas tengas la respuesta.' }
-  }
-
-  /** ¿Es la respuesta a una consulta? Cita el mensaje, o es la única consulta abierta de las últimas 2 h. */
-  async function findAsk (ev) {
-    if (ev.context && asks.has(ev.context)) return { id: ev.context, ...asks.get(ev.context) }
-    const chat = await readChat(ev.from)
-    const hist = (chat && chat.historial) || []
-    const answered = new Set(hist.map(m => (/^\[respondida:([^\]]+)\]/.exec(m.texto || '') || [])[1]).filter(Boolean))
-    const open = []
-    for (const m of hist) {
-      const x = ASK_MARK.exec(m.texto || '')
-      if (x && !answered.has(x[1])) open.push({ id: x[1], cliente: x[2], pregunta: x[3], at: (Number(m.ts) || 0) * 1000 })
-    }
-    if (ev.context) return open.find(q => q.id === ev.context) || null
-    const recent = open.filter(q => Date.now() - q.at < 2 * 3600 * 1000)
-    return recent.length === 1 ? recent[0] : null
-  }
-
-  /** El equipo respondió una consulta: Bruma sigue con el cliente usando esa respuesta. */
-  async function answerAsk (ev, q) {
-    const respuesta = String(ev.text || '').trim()
-    asks.set(q.id, { ...q, done: true })
-    await save(ev.from, [{ rol: 'cliente', texto: respuesta }, { rol: 'agente', texto: `[respondida:${q.id}]` }])
-    await enqueue(q.cliente, async () => {
-      const chat = await readChat(q.cliente)
-      if (!chat) return
-      if (chat.estado === 'humano') {
-        await wa.sendText(ev.from, 'Ese chat ya lo tiene una persona del equipo; respóndele directamente.')
-        return
-      }
-      const since = Date.now() - HISTORY_WINDOW
-      const recent = (chat.historial || []).filter(m => !m.ts || m.ts * 1000 >= since)
-      const nota = { rol: 'cliente', texto: `[AVISO INTERNO: no lo escribió el cliente] El equipo respondió tu consulta "${q.pregunta}": "${respuesta}". Sigue con el cliente usando esa respuesta.` }
-      const out = await sell(q.cliente, [...recent, nota], [], clientInfo(chat))
-      if (out.failed || (!out.text && !out.state.photos && !out.state.handedOff) || leaksPrivate(out.text || '')) {
-        await handoff(q.cliente, 'Respuesta del equipo a una consulta', `${q.pregunta} → ${respuesta}`)
-      } else {
-        if (out.text) await wa.sendText(q.cliente, out.text)
-        await save(q.cliente, [{ rol: 'agente', texto: `[Respuesta del equipo a mi consulta: ${respuesta}]` }, ...out.state.sent.map(t => ({ rol: 'agente', texto: t })), { rol: 'agente', texto: out.text || '(sin texto)', uso: out.state.uso }])
-      }
-      await wa.sendText(ev.from, '✅ Listo, ya le respondí al cliente.')
-    })
-  }
-
   async function respond (from) {
     const chat = await readChat(from)
     if (!chat) return
@@ -503,15 +427,6 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   // Espera config.waitMs sin mensajes nuevos antes de responder (el cliente escribe en varias líneas).
   const timers = new Map()
   function onMessage (ev) {
-    const from = ev.from
-    if (config.askTo && from === config.askTo() && ev.type === 'text') {
-      // El que responde consultas también puede escribirle a Bruma como cliente (pruebas): solo es respuesta si hay consulta.
-      return findAsk(ev).then(q => q ? answerAsk(ev, q) : route(ev)).catch(e => log.error('respuesta a consulta:', e.message))
-    }
-    return route(ev)
-  }
-
-  function route (ev) {
     const from = ev.from
     return enqueue(from, () => ingest(ev).then(needs => {
       clearTimeout(timers.get(from))
