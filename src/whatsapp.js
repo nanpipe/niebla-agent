@@ -34,6 +34,8 @@ function createWhatsapp ({ token, phoneId, version = 'v23.0', fetchImpl = fetch,
 
   const sendText = (to, text) => send(to, { type: 'text', text: { body: String(text).slice(0, 4096), preview_url: true } })
 
+  const sendTemplate = (to, name, params, lang = 'es') => send(to, { type: 'template', template: { name, language: { code: lang }, components: [{ type: 'body', parameters: params.map(t => ({ type: 'text', text: String(t).replace(/\s+/g, ' ').slice(0, 900) })) }] } })
+
   /** @param getFile async () => ({ buffer, mime }) para subirla si no está en caché */
   async function sendImage (to, url, caption, getFile) {
     let cached = mediaCache.get(url)
@@ -69,7 +71,7 @@ function createWhatsapp ({ token, phoneId, version = 'v23.0', fetchImpl = fetch,
     }).catch(() => {})
   }
 
-  return { sendText, sendImage, download, markRead }
+  return { sendText, sendTemplate, sendImage, download, markRead }
 }
 
 module.exports = { createWhatsapp }

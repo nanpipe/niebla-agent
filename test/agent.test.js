@@ -380,3 +380,42 @@ test('chat con persona: una imagen no se descarga ni se lee (0 tokens)', async (
   const saved = s.wpCalls.find(([p]) => p === 'chat/guardar')
   assert.match(saved[1].mensajes[0].texto, /no se leyó/)
 })
+
+test('consultar_equipo: pregunta al dueño, su respuesta citada vuelve al cliente', async () => {
+  const OWNER = '573005550100'
+  const chats = { [FROM]: { estado: 'bot', historial: [] }, [OWNER]: { estado: 'bot', historial: [{ rol: 'cliente', texto: 'hola', ts: Math.floor(Date.now() / 1000) - 60 }] } }
+  const sent = []
+  let n = 0
+  const seller = [toolUse('consultar_equipo', { pregunta: '¿Se puede grabar un escudo en la Doble?' }), 'Déjame confirmarlo con el equipo', 'Sí, sí se puede grabar en la Doble 🙌']
+  const reqs = []
+  const agent = createAgent({
+    anthropic: { messages: { create: async () => ({ content: [{ type: 'text', text: 'normal' }] }) }, beta: { messages: { create: async r => { reqs.push(JSON.stringify(r.messages)); const x = seller.shift(); return typeof x === 'string' ? { stop_reason: 'end_turn', content: [{ type: 'text', text: x }] } : x } } } },
+    wp: { call: async (p, b) => { if (p === 'chat/leer') return { ok: true, chat: chats[b.wa] }; if (p === 'chat/guardar') chats[b.wa].historial.push(...b.mensajes.map(m => ({ ts: Math.floor(Date.now() / 1000), ...m }))); return { ok: true } }, download: async () => ({}) },
+    wa: { sendText: async (to, t) => { sent.push([to, t]); return 'wamid.' + (++n) }, sendTemplate: async () => { throw new Error('no debía usar plantilla') }, markRead: () => {} },
+    config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low', askTo: () => OWNER, privateNumbers: () => new Set() },
+    log: { error () {}, log () {} }
+  })
+  await agent.onMessage(msg('¿se puede grabar un escudo en la Doble?'))
+  const q = sent.find(([to]) => to === OWNER)
+  assert.ok(q && /escudo/.test(q[1]))
+  assert.ok(sent.some(([to, t]) => to === FROM && /confirmarlo/.test(t)))
+  await agent.onMessage({ kind: 'message', id: 'r1', from: OWNER, type: 'text', text: 'sí se puede', context: 'wamid.1' })
+  assert.ok(sent.some(([to, t]) => to === FROM && /sí se puede grabar/.test(t)))
+  assert.ok(/sí se puede/.test(reqs[reqs.length - 1]))
+  assert.ok(sent.some(([to, t]) => to === OWNER && /ya le respondí/.test(t)))
+})
+
+test('el dueño escribe sin consulta abierta: Bruma lo atiende como cliente', async () => {
+  const OWNER = '573005550100'
+  const chat = { estado: 'bot', historial: [] }
+  const sent = []
+  const agent = createAgent({
+    anthropic: { messages: { create: async () => ({ content: [{ type: 'text', text: 'normal' }] }) }, beta: { messages: { create: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Hola, soy Bruma' }] }) } } },
+    wp: { call: async (p, b) => { if (p === 'chat/leer') return { ok: true, chat }; if (p === 'chat/guardar') chat.historial.push(...b.mensajes); return { ok: true } }, download: async () => ({}) },
+    wa: { sendText: async (to, t) => sent.push(t), markRead: () => {} },
+    config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low', askTo: () => OWNER },
+    log: { error () {}, log () {} }
+  })
+  await agent.onMessage({ kind: 'message', id: 'o1', from: OWNER, type: 'text', text: 'hola' })
+  assert.deepEqual(sent, ['Hola, soy Bruma'])
+})

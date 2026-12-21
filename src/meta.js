@@ -72,6 +72,7 @@ function message (m, contacts = []) {
     text: String(text).slice(0, 4000),
     mediaId: media.id ? String(media.id) : '',
     mime: media.mime_type ? String(media.mime_type) : '',
+    context: m.context?.id ? String(m.context.id) : '', // mensaje citado al responder
     ts: Number(m.timestamp) || 0
   }
 }
