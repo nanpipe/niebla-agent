@@ -39,7 +39,7 @@ const ITEMS = {
     grabados: {
       type: 'array',
       description: 'Todos los grabados de ese producto (p. ej. nombre en el costado + imagen en la cara)',
-      items: obj({ tipo: { type: 'string', enum: ['costado', 'texto', 'imagen', 'foto', 'pasaporte'] }, texto: str('costado/texto/pasaporte: texto exacto a grabar (pasaporte = nombre en el portapasaporte, gratis, con sus símbolos tal cual). imagen/foto: qué es y dónde va (el archivo se adjunta con adjuntar_diseno)'), tipografia: str('Tipografía elegida, tal cual sale en la FICHA') }, ['tipo', 'texto'])
+      items: obj({ tipo: { type: 'string', enum: ['costado', 'texto', 'imagen', 'foto', 'pasaporte', 'tag'] }, texto: str('costado/texto/pasaporte: texto exacto a grabar (pasaporte = nombre en el portapasaporte, gratis, con sus símbolos tal cual). tag: datos de viaje de la tarjeta metálica del portapasaporte, uno por línea. imagen/foto: qué es y dónde va (el archivo se adjunta con adjuntar_diseno)'), tipografia: str('Tipografía elegida, tal cual sale en la FICHA') }, ['tipo', 'texto'])
     }
   }, ['id', 'cantidad'])
 }
