@@ -310,7 +310,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
         const seen = await readFile(file.buffer, file.mime)
         if (seen.tipo === 'comprobante') pending.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
-        if (seen.tipo === 'diseno') designs.set(from, [...(designs.get(from) || []), { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() }].slice(-5))
+        // 'otro' también: el lector a veces no ve una foto de mascotas como diseño
+        if (['diseno', 'otro'].includes(seen.tipo)) designs.set(from, [...(designs.get(from) || []), { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() }].slice(-5))
         const ref = seen.tipo === 'comprobante' ? ` (ref ${ev.mediaId})` : ''
         texto = `[El cliente envió un archivo: ${seen.tipo}${ref}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
       } catch (e) {

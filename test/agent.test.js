@@ -380,3 +380,15 @@ test('chat con persona: una imagen no se descarga ni se lee (0 tokens)', async (
   const saved = s.wpCalls.find(([p]) => p === 'chat/guardar')
   assert.match(saved[1].mensajes[0].texto, /no se leyó/)
 })
+
+test('foto de mascotas que el lector marca como otro: igual se guarda en el pedido', async () => {
+  const s = setup({
+    helper: ['tipo: otro\nresumen: Foto de dos gatos sobre una cama'],
+    seller: [toolUse('adjuntar_diseno', { pedido: '15858' }), 'Listo'],
+    files: { g1: { buffer: Buffer.from('gatos'), mime: 'image/jpeg' } }
+  })
+  await s.agent.onMessage(msg('', { type: 'image', mediaId: 'g1' }))
+  const call = s.wpCalls.find(([p]) => p === 'comprobante')
+  assert.equal(call[1].tipo, 'diseno')
+  assert.equal(call[1].archivo_b64, Buffer.from('gatos').toString('base64'))
+})
