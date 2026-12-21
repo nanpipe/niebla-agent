@@ -302,7 +302,9 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     let texto = String(ev.text || '').replace(/\(\s*ref\s*\d+\s*\)/gi, '(ref)')
 
     // Archivos: se leen antes de todo (comprobante, diseño, foto de producto).
-    if (['image', 'document'].includes(ev.type) && ev.mediaId) {
+    if (['image', 'document'].includes(ev.type) && chat.estado === 'humano') {
+      texto = `[El cliente envió un archivo mientras lo atendía el equipo; no se leyó]${texto ? ' ' + texto : ''}` // no gasta tokens
+    } else if (['image', 'document'].includes(ev.type) && ev.mediaId) {
       try {
         const file = await wa.download(ev.mediaId)
         if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')

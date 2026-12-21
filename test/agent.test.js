@@ -372,3 +372,11 @@ test('número del equipo que está en la FICHA (datos de pago): sí se envía', 
   assert.ok(sent.some(t => /0199/.test(t)))
   assert.ok(!calls.includes('chat/humano'))
 })
+
+test('chat con persona: una imagen no se descarga ni se lee (0 tokens)', async () => {
+  const s = setup({ chat: { estado: 'humano', historial: [] }, files: { i1: { buffer: Buffer.from('x'), mime: 'image/jpeg' } } })
+  await s.agent.onMessage(msg('', { type: 'image', mediaId: 'i1' }))
+  assert.equal(s.sellerReqs.length, 0)
+  const saved = s.wpCalls.find(([p]) => p === 'chat/guardar')
+  assert.match(saved[1].mensajes[0].texto, /no se leyó/)
+})
