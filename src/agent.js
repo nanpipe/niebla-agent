@@ -56,7 +56,7 @@ const TOOLS = [
       nota: str('Nota opcional del cliente')
     }, ['cliente', 'items', 'envio_id'])
   },
-  { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula).', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
+  { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula). En pedidos con abono trae abonado y saldo: úsala cuando pregunten cuánto falta o cuánto han pagado.', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
   { name: 'rastrear_pedido', description: 'Etapa y envío de un pedido con número de pedido + cédula.', input_schema: obj({ pedido: str(''), cedula: str('') }, ['pedido', 'cedula']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Si el pedido no es de este chat') }, ['pedido']) },
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
