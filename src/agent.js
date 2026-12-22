@@ -57,7 +57,7 @@ const TOOLS = [
     }, ['cliente', 'items', 'envio_id'])
   },
   { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula). En pedidos con abono trae abonado y saldo: úsala cuando pregunten cuánto falta o cuánto han pagado.', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
-  { name: 'rastrear_pedido', description: 'Etapa y envío de un pedido con número de pedido + cédula.', input_schema: obj({ pedido: str(''), cedula: str('') }, ['pedido', 'cedula']) },
+  { name: 'rastrear_pedido', description: 'Etapa, guía y envío de un pedido. Los pedidos recientes de este número van sin cédula; los demás, con la cédula de quien compró.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el pedido no es de este número') }, ['pedido']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Si el pedido no es de este chat') }, ['pedido']) },
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
   { name: 'ver_historial_anterior', description: 'Mensajes de este chat de hace más de 48 horas. Úsala SOLO si el cliente pide retomar o revisar lo que hablaron antes.', input_schema: obj({}) },
@@ -150,7 +150,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   function clientInfo (chat) {
     const ps = (chat && chat.pedidos) || []
     if (!ps.length) return ''
-    return 'Pedidos recientes de este número (si pregunta por uno, úsalos; para datos de envío usa rastrear_pedido):\n' + ps.map(p => `- #${p.numero} · ${p.fecha} · ${p.estado} · ${p.total} · ${p.productos}`).join('\n')
+    return 'Pedidos recientes de este número (son suyos: no le pidas número de pedido ni cédula; para etapa, guía o envío usa rastrear_pedido con el número; para pagos o saldo, ver_pago):\n' + ps.map(p => `- #${p.numero} · ${p.fecha} · ${p.estado} · ${p.total} · ${p.productos}`).join('\n')
   }
 
   /** Historial de WP → mensajes de la API (alternados, empezando por el cliente). */
