@@ -61,6 +61,7 @@ const TOOLS = [
   { name: 'rastrear_pedido', description: 'Etapa, guía y envío de un pedido. Los pedidos recientes de este número van sin cédula; los demás, con la cédula de quien compró.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el pedido no es de este número') }, ['pedido']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el cliente ya la dio; no la pidas') }, ['pedido']) },
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
+  { name: 'avisar_cuando_vuelva', description: 'Anota al cliente en la lista de espera de un producto (u opción) AGOTADO: el equipo le escribe por aquí cuando vuelva. Si responde disponible: true, ya hay: véndelo.', input_schema: obj({ id: { type: 'integer', description: '[id] del producto en la FICHA' }, opcion: str('Opción que quiere, si la dijo') }, ['id']) },
   { name: 'ver_historial_anterior', description: 'Mensajes de este chat de hace más de 48 horas. Úsala SOLO si el cliente pide retomar o revisar lo que hablaron antes.', input_schema: obj({}) },
   { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
   { name: 'pasar_a_persona', description: 'Pasa el chat a una persona del equipo y deja de responder.', input_schema: obj({ motivo: str('Reclamo, Pide persona, Sin respuesta…'), resumen: str('Lo que pidió el cliente y datos útiles, en 2-4 líneas') }, ['motivo', 'resumen']) }
@@ -219,6 +220,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         designs.delete(from)
         return { ...r, archivos: list.length }
       }
+      case 'avisar_cuando_vuelva': return wp.call('avisame', { ...input, wa: from })
       case 'ver_historial_anterior': {
         const old = (state.older || []).slice(-40).map(m => `[${m.rol}] ${m.texto}`)
         return old.length ? { ok: true, mensajes: old } : { ok: true, mensajes: [], nota: 'No hay mensajes anteriores a 48 horas.' }
@@ -426,6 +428,34 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     }
   }
 
+  /** Manda la plantilla "ya volvió" a quienes el equipo puso en cola y reporta cada resultado a la tienda. */
+  async function sendWaitlist (allowed = () => true) {
+    const r = await wp.call('avisame/cola', {})
+    for (const a of (r && r.avisos) || []) {
+      enqueue(a.wa, async () => {
+        let mid = ''
+        let error = ''
+        try {
+          if (!allowed(a.wa)) throw new Error('Bruma no escribe a este número')
+          const image = { id: await wa.uploadImage(a.imagen, wp.download) }
+          mid = await wa.sendTemplate(a.wa, 'producto_disponible', [
+            { type: 'header', parameters: [{ type: 'image', image }] },
+            { type: 'body', parameters: [{ type: 'text', text: a.producto }] },
+            { type: 'button', sub_type: 'quick_reply', index: '0', parameters: [{ type: 'payload', payload: `Lo quiero: ${a.producto}` }] },
+            { type: 'button', sub_type: 'quick_reply', index: '1', parameters: [{ type: 'payload', payload: `Ya no, gracias (${a.producto})` }] },
+            { type: 'button', sub_type: 'url', index: '2', parameters: [{ type: 'text', text: a.url }] }
+          ])
+          if (!mid) error = 'Meta no devolvió el id del mensaje'
+        } catch (e) {
+          error = e.message
+          log.error(`avísame ${maskPhone(a.wa)}:`, error)
+        }
+        await wp.call('avisame/envio', { id: a.id, mid, error })
+        if (mid) await save(a.wa, [{ rol: 'agente', texto: `[Aviso enviado] ${a.producto} ya está disponible otra vez. Toca Lo quiero y te ayudo a pedir por aquí.` }])
+      }).catch(e => log.error(`avísame ${maskPhone(a.wa)}:`, e.message))
+    }
+  }
+
   const onError = from => async e => {
     log.error(`agente ${maskPhone(from)}:`, e.message)
     await wa.sendText(from, ERROR_TEXT).catch(() => {})
@@ -448,7 +478,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     }).catch(onError(from)))
   }
 
-  return { onMessage, followUp, followUps, toMessages, classify, readFile, sell, TOOLS }
+  return { onMessage, followUp, followUps, sendWaitlist, toMessages, classify, readFile, sell, TOOLS }
 }
 
 module.exports = { createAgent, HANDOFF_TEXT, STOP_TEXT, AUDIO_TEXT }

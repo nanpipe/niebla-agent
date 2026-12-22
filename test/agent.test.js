@@ -8,11 +8,12 @@ const { createWp } = require('../src/wp')
 const FROM = '573001112233'
 
 /** Falsos: tienda, WhatsApp y Claude (respuestas en cola). */
-function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {}, receipt = { ok: true } } = {}) {
+function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {}, receipt = { ok: true }, avisos = [] } = {}) {
   const wpCalls = []
   const sentTexts = []
   const sentImages = []
   const sellerReqs = []
+  const templates = []
   const wp = {
     call: async (path, body) => {
       wpCalls.push([path, body])
@@ -20,6 +21,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
       if (path === 'chat/guardar') chat.historial.push(...body.mensajes)
       if (path === 'pedido') return { ok: true, pedido: '15200', total: 141900 }
       if (path === 'comprobante') return receipt
+      if (path === 'avisame/cola') return { ok: true, avisos }
       if (path === 'contexto') return { ok: true, contexto: 'CATÁLOGO DE PRUEBA' }
       return { ok: true }
     },
@@ -28,6 +30,8 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
   const wa = {
     sendText: async (to, t) => { sentTexts.push(t) },
     sendImage: async (to, url) => { sentImages.push(url) },
+    uploadImage: async () => 'img1',
+    sendTemplate: async (to, name, components) => { if (to === '573000000000') throw new Error('Graph 400: x'); templates.push({ to, name, components }); return 'wamid.T' },
     download: async id => files[id],
     markRead: () => {}
   }
@@ -45,7 +49,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
     }
   }
   const agent = createAgent({ anthropic, wp, wa, config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low' }, log: { error () {} } })
-  return { agent, wpCalls, sentTexts, sentImages, sellerReqs }
+  return { agent, templates, wpCalls, sentTexts, sentImages, sellerReqs }
 }
 
 const msg = (text, extra = {}) => ({ kind: 'message', id: 'w' + Math.random(), from: FROM, type: 'text', text, ...extra })
@@ -166,6 +170,26 @@ test('comprobante de un pedido que no es de este chat: pasa al equipo sin decirl
   assert.match(result, /Recibimos tu comprobante/)
   assert.doesNotMatch(result, /cédula/)
   assert.deepEqual(s.sentTexts, ['Recibimos tu comprobante, el equipo lo revisa'])
+})
+
+test('avísame: manda la plantilla, reporta cada resultado y deja el aviso en el historial', async () => {
+  const a = { producto: 'Billetera Versatil Gris RFID', url: 'producto/gris/', imagen: 'https://t/x.jpg' }
+  const s = setup({ avisos: [{ id: 1, wa: FROM, ...a }, { id: 2, wa: '573000000000', ...a }, { id: 3, wa: '573009999999', ...a }] })
+  await s.agent.sendWaitlist(wa => wa !== '573009999999')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(s.templates.map(t => [t.to, t.name]), [[FROM, 'producto_disponible']])
+  assert.equal(s.templates[0].components[2].parameters[0].payload, 'Lo quiero: Billetera Versatil Gris RFID')
+  const res = Object.fromEntries(s.wpCalls.filter(([p]) => p === 'avisame/envio').map(([, b]) => [b.id, b]))
+  assert.equal(res[1].mid, 'wamid.T')
+  assert.match(res[2].error, /Graph 400/)
+  assert.match(res[3].error, /no escribe/)
+  assert.equal(s.wpCalls.filter(([p]) => p === 'chat/guardar').length, 1)
+})
+
+test('avísame: Bruma anota al cliente en la lista de la tienda', async () => {
+  const s = setup({ seller: [toolUse('avisar_cuando_vuelva', { id: 9789 }), 'Listo, te anoté'] })
+  await s.agent.onMessage(msg('avísenme cuando vuelva la gris'))
+  assert.deepEqual(s.wpCalls.find(([p]) => p === 'avisame')[1], { id: 9789, wa: FROM })
 })
 
 test('comprobante tras reinicio del proceso: se recupera del historial y se vuelve a bajar', async () => {

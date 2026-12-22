@@ -34,8 +34,8 @@ function createWhatsapp ({ token, phoneId, version = 'v23.0', fetchImpl = fetch,
 
   const sendText = (to, text) => send(to, { type: 'text', text: { body: String(text).slice(0, 4096), preview_url: true } })
 
-  /** @param getFile async () => ({ buffer, mime }) para subirla si no está en caché */
-  async function sendImage (to, url, caption, getFile) {
+  /** Id de Meta de una foto de la tienda. @param getFile async () => ({ buffer, mime }) para subirla si no está en caché */
+  async function uploadImage (url, getFile) {
     let cached = mediaCache.get(url)
     if (!cached || Date.now() - cached.at > MEDIA_TTL) {
       const { buffer, mime } = await getFile(url)
@@ -47,8 +47,16 @@ function createWhatsapp ({ token, phoneId, version = 'v23.0', fetchImpl = fetch,
       cached = { id: data.id, at: Date.now() }
       mediaCache.set(url, cached)
     }
-    return send(to, { type: 'image', image: { id: cached.id, caption: caption ? String(caption).slice(0, 1000) : undefined } })
+    return cached.id
   }
+
+  async function sendImage (to, url, caption, getFile) {
+    const id = await uploadImage(url, getFile)
+    return send(to, { type: 'image', image: { id, caption: caption ? String(caption).slice(0, 1000) : undefined } })
+  }
+
+  /** Plantilla aprobada por Meta: lo único que se puede mandar fuera de la ventana de 24 h. */
+  const sendTemplate = (to, name, components, code = 'es') => send(to, { type: 'template', template: { name, language: { code }, components } })
 
   /** Baja un archivo que mandó el cliente (máx. 5 MB). */
   async function download (mediaId) {
@@ -69,7 +77,7 @@ function createWhatsapp ({ token, phoneId, version = 'v23.0', fetchImpl = fetch,
     }).catch(() => {})
   }
 
-  return { sendText, sendImage, download, markRead }
+  return { sendText, sendImage, uploadImage, sendTemplate, download, markRead }
 }
 
 module.exports = { createWhatsapp }

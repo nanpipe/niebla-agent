@@ -17,6 +17,7 @@ function createApp (config, deps = {}) {
   const onMessage = deps.onMessage || (async () => {})
   const onEcho = deps.onEcho || (async () => {})
   const onHistory = deps.onHistory || (async () => {})
+  const onFailed = deps.onFailed || (async () => {})
   const seen = new Set() // Meta reintenta: cada id se procesa una sola vez
 
   const app = express()
@@ -48,7 +49,10 @@ function createApp (config, deps = {}) {
     res.status(200).json({ ok: true })
 
     for (const ev of parseWebhook(body)) {
-      if (ev.kind === 'status') continue
+      if (ev.kind === 'status') {
+        if (ev.status === 'failed') Promise.resolve(onFailed(ev)).catch(err => log.error('estado', err && err.message))
+        continue
+      }
       if (seen.has(ev.id)) continue
       seen.add(ev.id)
       if (seen.size > SEEN_MAX) seen.delete(seen.values().next().value)

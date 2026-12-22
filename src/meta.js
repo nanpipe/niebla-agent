@@ -17,7 +17,7 @@ function parseWebhook (body) {
       if (change.field === 'messages') {
         for (const m of v.messages || []) out.push(message(m, v.contacts))
         for (const s of v.statuses || []) {
-          out.push({ kind: 'status', id: String(s.id || ''), status: String(s.status || ''), to: waId(s.recipient_id || s.recipient_user_id) })
+          out.push({ kind: 'status', id: String(s.id || ''), status: String(s.status || ''), error: String(s.errors?.[0]?.title || ''), to: waId(s.recipient_id || s.recipient_user_id) })
         }
       } else if (change.field === 'history') {
         // Historial de la app (Coexistencia, hasta 180 días): un evento por conversación y bloque.
@@ -60,7 +60,7 @@ function message (m, contacts = []) {
   const media = ['image', 'document', 'audio', 'video', 'sticker'].includes(type) ? (m[type] || {}) : {}
   let text = ''
   if (type === 'text') text = m.text?.body || ''
-  else if (type === 'button') text = m.button?.text || ''
+  else if (type === 'button') text = m.button?.payload || m.button?.text || '' // el payload dice de qué producto es
   else if (type === 'interactive') text = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || ''
   else if (type === 'reaction') text = m.reaction?.emoji || ''
   else if (media.caption) text = media.caption

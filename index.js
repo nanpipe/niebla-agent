@@ -46,6 +46,13 @@ const app = createApp(config, {
       await wp.call('chat/archivo', { wa: ev.wa, mensajes: ev.mensajes.slice(i, i + 300) })
     }
   },
+  // Meta no entregó un mensaje: si era un aviso de "ya volvió", la lista de la tienda lo muestra.
+  // Espera 10 s para que la tienda ya tenga guardado el id del envío.
+  onFailed: async ev => {
+    console.error('mensaje no entregado:', ev.error)
+    await new Promise(resolve => setTimeout(resolve, 10000))
+    await wp.call('avisame/envio', { mid: ev.id, error: ev.error })
+  },
   // Alguien del equipo escribió desde la app (Coexistencia): el agente se calla en ese chat.
   onEcho: async ev => {
     if (sent.has(ev.id)) return // la pausa se guarda en cualquier modo, para que esté lista al pasar a live
@@ -71,6 +78,14 @@ const followTick = () => {
   agent.followUps(wa => shouldHandle(config, wa)).catch(e => console.error('seguimientos:', e.message))
 }
 setTimeout(followTick, 30 * 1000).unref()
+
+// Avisos de "ya volvió" que el equipo puso en cola en la tienda (Niebla → Avísame WhatsApp), cada minuto.
+const waitTick = () => {
+  if (config.mode === 'off') return
+  agent.sendWaitlist(wa => shouldHandle(config, wa)).catch(e => console.error('avísame:', e.message))
+}
+setTimeout(waitTick, 15 * 1000).unref()
+setInterval(waitTick, 60 * 1000).unref()
 setInterval(followTick, 10 * 60 * 1000).unref()
 
 app.listen(config.port, () => console.log(`Servidor corriendo en puerto ${config.port} (modo ${config.mode})`))
