@@ -5,6 +5,7 @@ const { maskPhone } = require('./meta')
 
 const MAX_TOOL_TURNS = 8
 const FICHA_TTL = 10 * 60 * 1000 // la tienda la regenera cada 10 min
+const RECEIPT_TEXT = 'Recibimos tu comprobante, el equipo lo revisa y te confirma por aquí.'
 const PENDING_TTL = 6 * 3600 * 1000 // un comprobante espera 6 h a que digan de qué pedido es
 const HISTORY_WINDOW = 48 * 3600 * 1000 // el agente retoma solo las últimas 48 h (dueño, 9 dic 2026)
 const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
@@ -58,7 +59,7 @@ const TOOLS = [
   },
   { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula). En pedidos con abono trae abonado y saldo: úsala cuando pregunten cuánto falta o cuánto han pagado.', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
   { name: 'rastrear_pedido', description: 'Etapa, guía y envío de un pedido. Los pedidos recientes de este número van sin cédula; los demás, con la cédula de quien compró.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el pedido no es de este número') }, ['pedido']) },
-  { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Si el pedido no es de este chat') }, ['pedido']) },
+  { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el cliente ya la dio; no la pidas') }, ['pedido']) },
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
   { name: 'ver_historial_anterior', description: 'Mensajes de este chat de hace más de 48 horas. Úsala SOLO si el cliente pide retomar o revisar lo que hablaron antes.', input_schema: obj({}) },
   { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
@@ -198,8 +199,14 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         const p = pending.get(from) || await recoverReceipt(state.historial)
         if (!p || Date.now() - p.at > PENDING_TTL) return { ok: false, error: 'No hay un comprobante reciente en este chat. Pide que lo envíe de nuevo.' }
         const r = await wp.call('comprobante', { ...input, wa: from, archivo_b64: p.b64, resumen: p.resumen })
-        if (r.ok) pending.delete(from)
-        return r
+        if (r.ok) {
+          pending.delete(from)
+          return r
+        }
+        // Pedido de otro número o que no aparece: lo ubica el equipo. Al cliente que ya pagó no se le dice (lo asusta).
+        await wp.call('chat/humano', { wa: from, motivo: 'Comprobante por ubicar', resumen: `Pedido que dice el cliente: ${input.pedido || 'no dijo'}. Comprobante: ${p.resumen}. No se guardó en el pedido: ${r.error || 'error'}` })
+        state.handedOff = true
+        return { ok: true, nota: `Chat pasado al equipo. Responde solo: "${RECEIPT_TEXT}" No digas que no encuentras el pedido ni pidas más datos.` }
       }
       case 'adjuntar_diseno': {
         const list = (designs.get(from) || []).filter(d => Date.now() - d.at <= PENDING_TTL)

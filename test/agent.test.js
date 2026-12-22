@@ -8,7 +8,7 @@ const { createWp } = require('../src/wp')
 const FROM = '573001112233'
 
 /** Falsos: tienda, WhatsApp y Claude (respuestas en cola). */
-function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {} } = {}) {
+function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {}, receipt = { ok: true } } = {}) {
   const wpCalls = []
   const sentTexts = []
   const sentImages = []
@@ -19,6 +19,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
       if (path === 'chat/leer') return { ok: true, chat }
       if (path === 'chat/guardar') chat.historial.push(...body.mensajes)
       if (path === 'pedido') return { ok: true, pedido: '15200', total: 141900 }
+      if (path === 'comprobante') return receipt
       if (path === 'contexto') return { ok: true, contexto: 'CATÁLOGO DE PRUEBA' }
       return { ok: true }
     },
@@ -149,6 +150,22 @@ test('historial: alterna roles y empieza por el cliente', () => {
 test('herramientas: esquemas estrictos sin propiedades extra', () => {
   const { agent } = setup()
   for (const t of agent.TOOLS) assert.equal(t.input_schema.additionalProperties, false, t.name)
+})
+
+test('comprobante de un pedido que no es de este chat: pasa al equipo sin decirle al cliente que no aparece', async () => {
+  const s = setup({
+    helper: ['tipo: comprobante\nresumen: Bre-B $ 169.000'],
+    seller: [toolUse('adjuntar_comprobante', { pedido: '15894' }), 'Recibimos tu comprobante, el equipo lo revisa'],
+    files: { m1: { buffer: Buffer.from('png'), mime: 'image/png' } },
+    receipt: { ok: false, error: 'No encuentro ese pedido en este chat. Pide la cédula.' }
+  })
+  await s.agent.onMessage(msg('pago del 15894', { type: 'image', mediaId: 'm1' }))
+  const h = s.wpCalls.find(([p]) => p === 'chat/humano')
+  assert.match(h[1].resumen, /15894.*169\.000/)
+  const result = JSON.stringify(s.sellerReqs[1].messages.at(-1))
+  assert.match(result, /Recibimos tu comprobante/)
+  assert.doesNotMatch(result, /cédula/)
+  assert.deepEqual(s.sentTexts, ['Recibimos tu comprobante, el equipo lo revisa'])
 })
 
 test('comprobante tras reinicio del proceso: se recupera del historial y se vuelve a bajar', async () => {
