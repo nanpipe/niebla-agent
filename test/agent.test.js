@@ -13,6 +13,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
   const sentTexts = []
   const sentImages = []
   const sellerReqs = []
+  const helperReqs = []
   const templates = []
   const wp = {
     call: async (path, body) => {
@@ -37,7 +38,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
   }
   const text = t => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: t }] })
   const anthropic = {
-    messages: { create: async () => text(helper.shift() || 'normal') },
+    messages: { create: async req => { helperReqs.push(req); return text(helper.shift() || 'normal') } },
     beta: {
       messages: {
         create: async req => {
@@ -49,7 +50,7 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
     }
   }
   const agent = createAgent({ anthropic, wp, wa, config: { sellerModel: 's', helperModel: 'h', sellerEffort: 'low' }, log: { error () {} } })
-  return { agent, templates, wpCalls, sentTexts, sentImages, sellerReqs }
+  return { agent, helperReqs, templates, wpCalls, sentTexts, sentImages, sellerReqs }
 }
 
 const msg = (text, extra = {}) => ({ kind: 'message', id: 'w' + Math.random(), from: FROM, type: 'text', text, ...extra })
@@ -82,6 +83,13 @@ test('reclamo: pasa a persona sin llamar al vendedor', async () => {
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Reclamo'))
   assert.deepEqual(s.sentTexts, [HANDOFF_TEXT])
   assert.equal(s.sellerReqs.length, 0)
+})
+
+test('clasificador: ve lo último que preguntó la tienda', async () => {
+  const s = setup({ chat: { estado: 'bot', historial: [{ rol: 'agente', texto: '¿A qué ciudad te la enviamos?' }] }, seller: ['Listo'] })
+  await s.agent.onMessage(msg('Al Carmen de atrato chocó'))
+  assert.match(s.helperReqs[0].messages[0].content, /A qué ciudad te la enviamos\?[\s\S]*Carmen de atrato/)
+  assert.deepEqual(s.sentTexts, ['Listo'])
 })
 
 test('venta: herramientas de la tienda y respuesta; el número lo pone el agente, no el modelo', async () => {

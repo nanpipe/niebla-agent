@@ -132,8 +132,10 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return res.content.filter(b => b.type === 'text').map(b => b.text).join('').trim()
   }
 
-  async function classify (text) {
-    const out = (await helper(CLASSIFIER, text, 100)).toLowerCase()
+  /** previo: lo último que dijo la tienda; sin eso, "Al Carmen de Atrato chocó" parecía un choque. */
+  async function classify (text, previo = '') {
+    const content = previo ? `La tienda dijo: ${previo.slice(-500)}\n\nMensaje del cliente: ${text}` : text
+    const out = (await helper(CLASSIFIER, content, 100)).toLowerCase()
     return ['reclamo', 'enojo', 'persona', 'baja'].find(w => out.startsWith(w)) || 'normal'
   }
 
@@ -352,7 +354,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
 
     wa.markRead(ev.id)
 
-    const kind = ev.type === 'text' ? await classify(texto) : 'normal'
+    const previo = [...(chat.historial || [])].reverse().find(m => m.rol !== 'cliente')
+    const kind = ev.type === 'text' ? await classify(texto, String((previo && previo.texto) || '')) : 'normal'
     if (kind === 'baja') {
       await wp.call('chat/permiso', { wa: from, avisos: false, marketing: false })
       await reply(from, STOP_TEXT)
