@@ -109,7 +109,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return null
   }
 
-  const save = (from, mensajes) => wp.call('chat/guardar', { wa: from, mensajes }).catch(e => log.error('guardar', e.message))
+  // perfil: nombre de WhatsApp del cliente (la tienda lo usa para guardarlo en Contactos Google).
+  const save = (from, mensajes, perfil) => wp.call('chat/guardar', { wa: from, mensajes, ...(perfil ? { perfil } : {}) }).catch(e => log.error('guardar', e.message))
 
   async function reply (from, text) {
     await wa.sendText(from, text)
@@ -360,7 +361,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     // Reacciones: se guardan, no se responden. Única excepción: aprueba con 👍/❤️ el diseño que mandó el equipo.
     if (ev.type === 'reaction') {
       if (!ev.text) return false // quitó la reacción
-      await save(from, [{ rol: 'cliente', texto: `[reaccionó ${ev.text}]` }])
+      await save(from, [{ rol: 'cliente', texto: `[reaccionó ${ev.text}]` }], ev.perfil)
       if (chat.estado === 'humano') return false
       const last = [...(chat.historial || [])].reverse().find(m => m.rol !== 'cliente')
       if (last && last.rol === 'equipo' && DESIGN_ASK.test(last.texto) && POSITIVE.test(ev.text)) {
@@ -386,7 +387,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         texto = `[El cliente envió un archivo que no se pudo leer]${texto ? ' ' + texto : ''}`
       }
     } else if (ev.type === 'audio') {
-      await save(from, [{ rol: 'cliente', texto: '[nota de voz]' }])
+      await save(from, [{ rol: 'cliente', texto: '[nota de voz]' }], ev.perfil)
       if (chat.estado !== 'humano') await reply(from, AUDIO_TEXT)
       return false
     } else if (!texto) {
@@ -394,7 +395,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     }
 
     const sinHistorial = !(chat.historial || []).length // antes de guardar este mensaje
-    const saved = await save(from, [{ rol: 'cliente', texto }])
+    const saved = await save(from, [{ rol: 'cliente', texto }], ev.perfil)
     if (chat.estado === 'humano') return false // lo atiende el equipo
     // Topes de gasto (los cuenta la tienda): 50 mensajes por número al día, y un total diario.
     const limite = saved && saved.limite

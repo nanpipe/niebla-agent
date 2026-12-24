@@ -209,3 +209,12 @@ test('usuario con @ sin número: el chat usa su BSUID y se le responde con recip
   assert.equal(bodies[0].to, undefined)
   assert.equal(bodies[1].to, '573001112233')
 })
+
+test('nombre de perfil: el del contacto que escribió, por número o por usuario', () => {
+  const ev = value => parseWebhook({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value }] }] })[0]
+  const contacts = [{ wa_id: '573009998877', profile: { name: 'Otra' } }, { wa_id: '573001112233', profile: { name: 'Ana' } }, { user_id: 'CO.13491208655302741918', profile: { name: 'Gus' } }]
+  const m = { id: 'w1', type: 'text', text: { body: 'hola' } }
+  assert.equal(ev({ contacts, messages: [{ ...m, from: '573001112233' }] }).perfil, 'Ana')
+  assert.equal(ev({ contacts, messages: [{ ...m, from_user_id: 'CO.13491208655302741918' }] }).perfil, 'Gus')
+  assert.equal(ev({ messages: [{ ...m, from: '573001112233' }] }).perfil, '')
+})

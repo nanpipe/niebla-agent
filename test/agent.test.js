@@ -489,3 +489,10 @@ test('diseño tras reinicio del proceso: se recupera del historial y se vuelve a
   await s.agent.onMessage(msg('sí, créalo'))
   assert.equal(s.wpCalls.find(([p]) => p === 'comprobante')[1].archivo_b64, Buffer.from('logo').toString('base64'))
 })
+
+test('nombre de perfil: va a la tienda con el mensaje del cliente, no con la respuesta', async () => {
+  const s = setup({ seller: ['hola'] })
+  await s.agent.onMessage(msg('hola', { perfil: 'Gus 🌿' }))
+  const saved = s.wpCalls.filter(([p]) => p === 'chat/guardar').map(([, b]) => b.perfil)
+  assert.deepEqual(saved, ['Gus 🌿', undefined])
+})

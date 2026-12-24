@@ -3,7 +3,7 @@
 /**
  * Lee el webhook de WhatsApp Cloud API (con Coexistencia) y devuelve eventos simples.
  *
- *  - { kind: 'message', id, from, type, text, mediaId, mime, ts }  mensaje del cliente
+ *  - { kind: 'message', id, from, perfil, type, text, mediaId, mime, ts }  mensaje del cliente
  *  - { kind: 'echo', id, to, ts, texto }  mensaje enviado desde la app WhatsApp Business (equipo)
  *  - { kind: 'status', id, status, to } estado de un mensaje que mandamos
  *  - { kind: 'history', id, wa, mensajes[], progress } historial de la app (sincronización única)
@@ -64,10 +64,13 @@ function message (m, contacts = []) {
   else if (type === 'interactive') text = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || ''
   else if (type === 'reaction') text = m.reaction?.emoji || ''
   else if (media.caption) text = media.caption
+  // Nombre de perfil: solo el del contacto que escribió (Meta puede mandar varios en un webhook).
+  const who = (contacts || []).find(c => (c.wa_id && digits(c.wa_id) === from) || (c.user_id && [from, m.from_user_id].includes(c.user_id)))
   return {
     kind: 'message',
     id: String(m.id || ''),
     from,
+    perfil: String(who?.profile?.name || '').slice(0, 190),
     type,
     text: String(text).slice(0, 4000),
     mediaId: media.id ? String(media.id) : '',
