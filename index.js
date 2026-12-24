@@ -37,6 +37,11 @@ const agent = createAgent({
 const isAutoGreeting = t => /pronto un asesor estar[aá] contigo/i.test(String(t || ''))
 
 const app = createApp(config, {
+  ready: async () => {
+    await firstSync
+    if (!config.synced) await syncMode()
+    return !!config.synced
+  },
   onMessage: ev => agent.onMessage(ev),
   // Historial de la app (una sola vez): se archiva en la tienda para que Bruma aprenda de los chats del equipo.
   onHistory: async ev => {
@@ -67,21 +72,21 @@ const syncMode = () => wp.call('modo', {}).then(r => {
   if (r && r.ok) applyRemote(config, r)
   if (config.mode !== before) console.log(`modo ${before} → ${config.mode}`)
 }).catch(e => console.error('modo:', e.message))
-syncMode()
+const firstSync = syncMode()
 setInterval(syncMode, 60 * 1000).unref()
 
 // Seguimientos (1 h, 6 h, 23 h) cada 10 min; la tienda decide a quién y respeta el horario 7 a. m.–7 p. m.
 // Hostinger duerme el proceso tras 5 min sin tráfico (la tienda lo despierta con un toque periódico):
 // por eso también se revisa 30 s después de arrancar, no solo cada 10 min.
 const followTick = () => {
-  if (config.mode === 'off') return
+  if (config.mode === 'off' || !config.synced) return
   agent.followUps(wa => shouldHandle(config, wa)).catch(e => console.error('seguimientos:', e.message))
 }
 setTimeout(followTick, 30 * 1000).unref()
 
 // Avisos de "ya volvió" que el equipo puso en cola en la tienda (Niebla → Avísame WhatsApp), cada minuto.
 const waitTick = () => {
-  if (config.mode === 'off') return
+  if (config.mode === 'off' || !config.synced) return
   agent.sendWaitlist(wa => shouldHandle(config, wa)).catch(e => console.error('avísame:', e.message))
 }
 setTimeout(waitTick, 15 * 1000).unref()

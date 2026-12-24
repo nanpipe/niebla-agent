@@ -218,3 +218,25 @@ test('nombre de perfil: el del contacto que escribió, por número o por usuario
   assert.equal(ev({ contacts, messages: [{ ...m, from_user_id: 'CO.13491208655302741918' }] }).perfil, 'Gus')
   assert.equal(ev({ messages: [{ ...m, from: '573001112233' }] }).perfil, '')
 })
+
+test('mensaje que despierta el proceso: espera la lista de la tienda antes de contestar', async () => {
+  const { applyRemote } = require('../src/config')
+  const send = async (from, sync) => {
+    const config = loadConfig({ META_APP_SECRET: SECRET, AGENT_MODE: 'live' })
+    let calls = 0
+    const ready = async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      if (sync) applyRemote(config, { modo: 'live', ignorar: ['573009998877'] })
+      return !!config.synced
+    }
+    await withServer(config, { ready, onMessage: () => { calls++ } }, async base => {
+      const raw = JSON.stringify(textPayload(from))
+      assert.equal((await post(base, raw, { 'x-hub-signature-256': sign(raw) })).status, 200)
+      await new Promise(resolve => setTimeout(resolve, 60))
+    })
+    return calls
+  }
+  assert.equal(await send('573009998877', true), 0, 'está en la lista: no contesta')
+  assert.equal(await send(TEAM, true), 1, 'cliente normal: sí')
+  assert.equal(await send(TEAM, false), 0, 'la tienda no respondió: se calla')
+})

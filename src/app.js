@@ -10,7 +10,7 @@ const SEEN_MAX = 5000
 
 /**
  * @param {object} config  de loadConfig()
- * @param {object} deps    { onMessage(event), onEcho(event), log }
+ * @param {object} deps    { onMessage(event), onEcho(event), ready(), log }
  */
 function createApp (config, deps = {}) {
   const log = deps.log || console
@@ -18,6 +18,15 @@ function createApp (config, deps = {}) {
   const onEcho = deps.onEcho || (async () => {})
   const onHistory = deps.onHistory || (async () => {})
   const onFailed = deps.onFailed || (async () => {})
+  // Ya se leyó de la tienda a quién no atender. Hostinger duerme el proceso: el mensaje que lo despierta
+  // llega antes que la lista, y así le contestó a Coordinadora (24 dic 2026).
+  const ready = deps.ready || (async () => true)
+  const attend = async ev => {
+    if (!config.synced && !await ready()) return log.error(`sin lista de la tienda: no se atiende ${maskPhone(ev.from)}`)
+    if (!shouldHandle(config, ev.from)) return
+    log.log(`mensaje ${ev.type} de ${maskPhone(ev.from)}`)
+    await onMessage(ev)
+  }
   const seen = new Set() // Meta reintenta: cada id se procesa una sola vez
 
   const app = express()
@@ -62,9 +71,7 @@ function createApp (config, deps = {}) {
       } else if (ev.kind === 'echo') {
         Promise.resolve(onEcho(ev)).catch(err => log.error('echo', err && err.message))
       } else if (ev.kind === 'message') {
-        if (!shouldHandle(config, ev.from)) continue
-        log.log(`mensaje ${ev.type} de ${maskPhone(ev.from)}`)
-        Promise.resolve(onMessage(ev)).catch(err => log.error('mensaje', err && err.message))
+        attend(ev).catch(err => log.error('mensaje', err && err.message))
       }
     }
   })
