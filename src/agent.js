@@ -10,6 +10,8 @@ const PENDING_TTL = 6 * 3600 * 1000 // un comprobante espera 6 h a que digan de 
 const HISTORY_WINDOW = 48 * 3600 * 1000 // el agente retoma solo las últimas 48 h (dueño, 9 dic 2026)
 const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
 
+// Archivo que llegó con el chat en manos del equipo (sin ref en los guardados antes del 24 dic 2026).
+const LATE_FILE = /^\[El cliente envió un archivo mientras lo atendía el equipo; no se leyó(?: \(ref (\d+)\))?\]/
 const HANDOFF_TEXT = 'Te paso con una persona del equipo para ayudarte mejor. Te escribimos por aquí en cuanto podamos 🤍'
 const DESIGN_OK_TEXT = '¡Gracias por confirmar tu diseño! 🤍 Ya le aviso al equipo para pasarlo a producción.'
 // shortcut: se mira el último mensaje del equipo, no el mensaje exacto al que reaccionó (no se guardan ids).
@@ -75,6 +77,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   const queues = new Map() // wa → promesa: un mensaje a la vez por chat
   const pending = new Map() // wa → { b64, mime, resumen, at } último comprobante sin pedido
   const designs = new Map() // wa → [{ b64, resumen, at }] diseños para grabar sin pedido (escudo + pantallazo de letra, etc.)
+  const late = new Map() // ref → lo que Bruma leyó después de que el equipo soltó el chat
   let ficha = { text: '', at: 0 }
 
   /** Ficha del negocio (catálogo, opciones con stock, tienda). Si falla, sigue la anterior o ninguna. */
@@ -189,6 +192,63 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return null
   }
 
+  /** Baja un archivo de WhatsApp y dice qué es. */
+  async function openMedia (id) {
+    const file = await wa.download(id)
+    if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
+    return { ...await readFile(file.buffer, file.mime), b64: file.buffer.toString('base64') }
+  }
+
+  // 'otro' también: el lector a veces no ve una foto de mascotas como diseño
+  function addDesign (from, seen) {
+    if (['diseno', 'otro'].includes(seen.tipo)) designs.set(from, [...(designs.get(from) || []), { b64: seen.b64, resumen: seen.resumen, at: Date.now() }].slice(-5))
+  }
+
+  /**
+   * Lo que el cliente mandó mientras lo atendía el equipo no se leyó (0 tokens). Si Bruma retoma el
+   * chat, lo lee en ese momento: así no le pide al cliente algo que ya envió.
+   * shortcut: tras un reinicio se vuelve a leer (el historial no se reescribe); máximo los últimos 5.
+   */
+  async function readLate (from, historial) {
+    const out = [...historial]
+    let left = 5
+    for (let i = out.length - 1; i >= 0 && left > 0; i--) {
+      const m = out[i].rol === 'cliente' && LATE_FILE.exec(out[i].texto || '')
+      if (!m) continue
+      left--
+      const id = m[1]
+      let nota = late.get(id)
+      if (!nota) {
+        try {
+          if (!id) throw new Error('sin ref')
+          const seen = await openMedia(id)
+          addDesign(from, seen)
+          nota = `[El cliente envió un archivo mientras lo atendía el equipo: ${seen.tipo}. ${seen.resumen}${seen.tipo === 'comprobante' ? ' (el equipo ya lo tiene)' : ''}]`
+          late.set(id, nota)
+          if (late.size > 500) late.delete(late.keys().next().value)
+        } catch {
+          nota = '[El cliente envió un archivo mientras lo atendía el equipo. El equipo ya lo tiene: no le pidas que lo reenvíe]'
+        }
+      }
+      out[i] = { ...out[i], texto: nota + out[i].texto.slice(m[0].length) }
+    }
+    return out
+  }
+
+  /** Igual que recoverReceipt, para los diseños: al reiniciar el proceso se pierde `designs`. */
+  async function recoverDesigns (historial = []) {
+    const out = []
+    for (const h of historial) {
+      const m = h.rol === 'cliente' && /^\[El cliente envió un archivo: (?:diseno|otro) \(ref (\d+)\)\. ([^\]]*)/.exec(h.texto || '')
+      if (!m) continue
+      try {
+        const file = await wa.download(m[1])
+        out.push({ b64: file.buffer.toString('base64'), resumen: m[2], at: Date.now() })
+      } catch {}
+    }
+    return out.slice(-5)
+  }
+
   async function runTool (from, name, input, state) {
     switch (name) {
       case 'buscar_productos': return wp.call('catalogo', input)
@@ -212,7 +272,8 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         return { ok: true, nota: `Chat pasado al equipo. Responde solo: "${RECEIPT_TEXT}" No digas que no encuentras el pedido ni pidas más datos.` }
       }
       case 'adjuntar_diseno': {
-        const list = (designs.get(from) || []).filter(d => Date.now() - d.at <= PENDING_TTL)
+        let list = (designs.get(from) || []).filter(d => Date.now() - d.at <= PENDING_TTL)
+        if (!list.length) list = await recoverDesigns(state.historial)
         if (!list.length) return { ok: false, error: 'No hay un diseño reciente en este chat. Pide que envíe la imagen por aquí.' }
         let r
         for (const d of list) {
@@ -314,17 +375,13 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
 
     // Archivos: se leen antes de todo (comprobante, diseño, foto de producto).
     if (['image', 'document'].includes(ev.type) && chat.estado === 'humano') {
-      texto = `[El cliente envió un archivo mientras lo atendía el equipo; no se leyó]${texto ? ' ' + texto : ''}` // no gasta tokens
+      texto = `[El cliente envió un archivo mientras lo atendía el equipo; no se leyó${ev.mediaId ? ` (ref ${ev.mediaId})` : ''}]${texto ? ' ' + texto : ''}` // no gasta tokens
     } else if (['image', 'document'].includes(ev.type) && ev.mediaId) {
       try {
-        const file = await wa.download(ev.mediaId)
-        if (!RECEIPT_MIMES.includes(file.mime)) throw new Error('tipo no soportado')
-        const seen = await readFile(file.buffer, file.mime)
-        if (seen.tipo === 'comprobante') pending.set(from, { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() })
-        // 'otro' también: el lector a veces no ve una foto de mascotas como diseño
-        if (['diseno', 'otro'].includes(seen.tipo)) designs.set(from, [...(designs.get(from) || []), { b64: file.buffer.toString('base64'), resumen: seen.resumen, at: Date.now() }].slice(-5))
-        const ref = seen.tipo === 'comprobante' ? ` (ref ${ev.mediaId})` : ''
-        texto = `[El cliente envió un archivo: ${seen.tipo}${ref}. ${seen.resumen}]${texto ? ' ' + texto : ''}`
+        const seen = await openMedia(ev.mediaId)
+        if (seen.tipo === 'comprobante') pending.set(from, { b64: seen.b64, resumen: seen.resumen, at: Date.now() })
+        addDesign(from, seen)
+        texto = `[El cliente envió un archivo: ${seen.tipo} (ref ${ev.mediaId}). ${seen.resumen}]${texto ? ' ' + texto : ''}`
       } catch (e) {
         texto = `[El cliente envió un archivo que no se pudo leer]${texto ? ' ' + texto : ''}`
       }
@@ -389,7 +446,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     if (chat.estado === 'humano') return
     const all = chat.historial || []
     const since = Date.now() - HISTORY_WINDOW
-    const recent = all.filter(m => !m.ts || m.ts * 1000 >= since)
+    const recent = await readLate(from, all.filter(m => !m.ts || m.ts * 1000 >= since))
     const out = await sell(from, recent, all.filter(m => m.ts && m.ts * 1000 < since), clientInfo(chat))
     if (out.nothing) return
     if (out.failed || (!out.text && !out.state.photos && !out.state.handedOff)) {

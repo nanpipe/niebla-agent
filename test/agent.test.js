@@ -441,3 +441,51 @@ test('foto de mascotas que el lector marca como otro: igual se guarda en el pedi
   assert.equal(call[1].tipo, 'diseno')
   assert.equal(call[1].archivo_b64, Buffer.from('gatos').toString('base64'))
 })
+
+test('imagen que llegó mientras atendía el equipo: Bruma la lee al retomar y la guarda en el pedido', async () => {
+  const chat = { estado: 'humano', historial: [] }
+  const s = setup({
+    chat,
+    helper: ['normal', 'tipo: diseno\nresumen: Rostro con una flecha en la frente'],
+    seller: [toolUse('adjuntar_diseno', { pedido: '15915' }), 'Sí, así de pequeño se ve bien', 'Claro'],
+    files: { 555: { buffer: Buffer.from('dibujo'), mime: 'image/jpeg' } }
+  })
+  await s.agent.onMessage(msg('', { type: 'image', mediaId: '555' }))
+  assert.equal(s.helperReqs.length, 0, 'con el equipo no gasta tokens')
+  chat.historial.push({ rol: 'equipo', texto: 'Tendría un adicional de 10.000 pesos' })
+  chat.estado = 'bot'
+  await s.agent.onMessage(msg('¿La línea está muy gruesa?'))
+  assert.match(JSON.stringify(s.sellerReqs[0].messages), /diseno\. Rostro con una flecha/)
+  assert.equal(s.wpCalls.find(([p]) => p === 'comprobante')[1].archivo_b64, Buffer.from('dibujo').toString('base64'))
+  const leidas = s.helperReqs.length
+  await s.agent.onMessage(msg('gracias'))
+  assert.equal(s.helperReqs.length, leidas + 1, 'no vuelve a leer la misma imagen')
+})
+
+test('archivo del equipo que ya no se puede leer: Bruma sabe que no debe pedirlo otra vez', async () => {
+  const s = setup({ chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: '[El cliente envió un archivo mientras lo atendía el equipo; no se leyó]' }] }, seller: ['ok'] })
+  await s.agent.onMessage(msg('¿se ve bien?'))
+  assert.match(JSON.stringify(s.sellerReqs[0].messages), /no le pidas que lo reenvíe/)
+})
+
+test('comprobante que llegó mientras atendía el equipo: es contexto, no se adjunta de nuevo', async () => {
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: '[El cliente envió un archivo mientras lo atendía el equipo; no se leyó (ref 556)]' }] },
+    helper: ['normal', 'tipo: comprobante\nresumen: Nequi $ 10.000'],
+    seller: [toolUse('adjuntar_comprobante', { pedido: '15915' }), 'ok'],
+    files: { 556: { buffer: Buffer.from('p'), mime: 'image/jpeg' } }
+  })
+  await s.agent.onMessage(msg('ya pagué'))
+  assert.match(JSON.stringify(s.sellerReqs[0].messages), /el equipo ya lo tiene/)
+  assert.equal(s.wpCalls.find(([p]) => p === 'comprobante'), undefined)
+})
+
+test('diseño tras reinicio del proceso: se recupera del historial y se vuelve a bajar', async () => {
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: '[El cliente envió un archivo: diseno (ref 557). Logo]' }] },
+    seller: [toolUse('adjuntar_diseno', { pedido: '15915' }), 'Listo'],
+    files: { 557: { buffer: Buffer.from('logo'), mime: 'image/png' } }
+  })
+  await s.agent.onMessage(msg('sí, créalo'))
+  assert.equal(s.wpCalls.find(([p]) => p === 'comprobante')[1].archivo_b64, Buffer.from('logo').toString('base64'))
+})
