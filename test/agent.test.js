@@ -306,7 +306,7 @@ test('ficha del negocio: va en el system con caché y se pide una sola vez', asy
   const sys = s.sellerReqs[0].system
   assert.equal(sys.length, 2)
   assert.match(sys[1].text, /CATÁLOGO DE PRUEBA/)
-  assert.deepEqual(sys[1].cache_control, { type: 'ephemeral' })
+  assert.deepEqual(sys[1].cache_control, { type: 'ephemeral', ttl: '1h' })
   assert.equal(s.wpCalls.filter(([p]) => p === 'contexto').length, 1)
 })
 
@@ -441,6 +441,10 @@ test('pedidos del cliente van como contexto al vendedor', async () => {
   const sys = JSON.stringify((sellerReqs[0] || {}).system || [])
   assert.match(JSON.stringify(sellerReqs[0] || {}), /va a Bogotá · envío: Coordinadora 1 a 4 días/)
   assert.ok(sys.includes('#15700'), 'incluye el pedido')
+  const { system, cache_control: chatCache } = sellerReqs[0]
+  assert.equal(system[0].cache_control.ttl, '1h', 'lo fijo dura 1 h en caché')
+  assert.equal(chatCache.ttl, undefined, 'la conversación sigue en 5 min')
+  assert.ok(!system[system.length - 1].cache_control, 'los datos del cliente van después de lo que se comparte')
 })
 
 test('tienda caída o con tope de consultas: Bruma se calla (no asume chat nuevo)', async () => {
