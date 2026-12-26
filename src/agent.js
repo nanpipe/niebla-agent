@@ -159,7 +159,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   function clientInfo (chat) {
     const ps = (chat && chat.pedidos) || []
     if (!ps.length) return ''
-    return 'Pedidos recientes de este número (son suyos: no le pidas número de pedido ni cédula; para etapa, guía o envío usa rastrear_pedido con el número; para pagos o saldo, ver_pago):\n' + ps.map(p => `- #${p.numero} · ${p.fecha} · ${p.estado} · ${p.total} · ${p.productos}`).join('\n')
+    return 'Pedidos recientes de este número (son suyos: no le pidas número de pedido ni cédula; para etapa, guía o envío usa rastrear_pedido con el número; para pagos o saldo, ver_pago):\n' + ps.map(p => `- #${p.numero} · ${p.fecha} · ${p.estado} · ${p.total} · ${p.productos}${p.ciudad ? ` · va a ${p.ciudad}` : ''}${p.envio ? ` · envío: ${p.envio}` : ''}`).join('\n')
   }
 
   /** Historial de WP → mensajes de la API (alternados, empezando por el cliente). */

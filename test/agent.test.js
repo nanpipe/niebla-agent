@@ -421,11 +421,12 @@ test('chat sin historial que continúa una conversación del equipo: no responde
 })
 
 test('pedidos del cliente van como contexto al vendedor', async () => {
-  const { agent, sellerReqs } = setup({ chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: 'hola', ts: Math.floor(Date.now() / 1000) }], pedidos: [{ numero: '15700', fecha: '17 dic', estado: 'Procesando', total: '$143.900', productos: 'Versátil Azul' }] }, seller: ['¡Hola!'] })
+  const { agent, sellerReqs } = setup({ chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: 'hola', ts: Math.floor(Date.now() / 1000) }], pedidos: [{ numero: '15700', fecha: '17 dic', estado: 'Procesando', total: '$143.900', productos: 'Versátil Azul', ciudad: 'Bogotá', envio: 'Coordinadora 1 a 4 días' }] }, seller: ['¡Hola!'] })
   await agent.followUp(FROM, 1, 1).catch(() => {})
   await agent.onMessage(msg('¿cómo va mi pedido?'))
   await new Promise(r => setTimeout(r, 30))
   const sys = JSON.stringify((sellerReqs[0] || {}).system || [])
+  assert.match(JSON.stringify(sellerReqs[0] || {}), /va a Bogotá · envío: Coordinadora 1 a 4 días/)
   assert.ok(sys.includes('#15700'), 'incluye el pedido')
 })
 
