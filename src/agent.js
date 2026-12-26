@@ -137,9 +137,13 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return res.content.filter(b => b.type === 'text').map(b => b.text).join('').trim()
   }
 
-  /** previo: lo último que dijo la tienda; sin eso, "Al Carmen de Atrato chocó" parecía un choque. */
-  async function classify (text, previo = '') {
-    const content = previo ? `La tienda dijo: ${previo.slice(-500)}\n\nMensaje del cliente: ${text}` : text
+  /**
+   * previo: lo último que dijo la tienda; sin eso, "Al Carmen de Atrato chocó" parecía un choque.
+   * antes: lo que el cliente escribió después de eso; sin eso, "y te las cancelo ahorita" parecía anular.
+   */
+  async function classify (text, previo = '', antes = []) {
+    const context = [previo && `La tienda dijo: ${previo.slice(-500)}`, antes.length && `Antes el cliente escribió: ${antes.join(' / ').slice(-500)}`].filter(Boolean)
+    const content = context.length ? `${context.join('\n\n')}\n\nMensaje del cliente: ${text}` : text
     const out = (await helper(CLASSIFIER, content, 100)).toLowerCase()
     return ['reclamo', 'enojo', 'persona', 'baja'].find(w => out.startsWith(w)) || 'normal'
   }
@@ -417,8 +421,11 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
 
     wa.markRead(ev.id)
 
-    const previo = [...(chat.historial || [])].reverse().find(m => !['cliente', 'nota'].includes(m.rol))
-    const kind = ev.type === 'text' ? await classify(texto, String((previo && previo.texto) || '')) : 'normal'
+    const dicho = (chat.historial || []).filter(m => m.rol !== 'nota')
+    const ultimo = dicho.findLastIndex(m => m.rol !== 'cliente')
+    const previo = ultimo < 0 ? '' : String(dicho[ultimo].texto || '')
+    const antes = dicho.slice(ultimo + 1).map(m => m.texto)
+    const kind = ev.type === 'text' ? await classify(texto, previo, antes) : 'normal'
     if (kind === 'baja') {
       await wp.call('chat/permiso', { wa: from, avisos: false, marketing: false })
       await reply(from, STOP_TEXT)

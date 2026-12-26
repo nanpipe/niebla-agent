@@ -79,6 +79,19 @@ test('"no me escriban": quita permisos y confirma', async () => {
   assert.deepEqual(s.sentTexts, [STOP_TEXT])
 })
 
+test('clasificador: ve los mensajes seguidos del cliente ("y te las cancelo" es pagar)', async () => {
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'agente', texto: 'Tu pedido va en preparación' }, { rol: 'nota', texto: 'nota interna' }, { rol: 'cliente', texto: 'Le puedo agregar una frase a la billetera?' }] },
+    seller: ['Claro, ¿qué frase?']
+  })
+  await s.agent.onMessage(msg('Y te las cancelo ahorita'))
+  const { system, messages } = s.helperReqs[0]
+  assert.match(messages[0].content, /La tienda dijo: Tu pedido.*Antes el cliente escribió: Le puedo agregar una frase.*Mensaje del cliente: Y te las cancelo/s)
+  assert.doesNotMatch(messages[0].content, /nota interna/)
+  assert.match(system, /"cancelar" casi siempre es PAGAR/)
+  assert.ok(!s.wpCalls.some(([p]) => p === 'chat/humano'))
+})
+
 test('reclamo: abre el caso y Bruma averigua antes de pasarlo', async () => {
   const s = setup({ helper: ['inicio', 'reclamo'], seller: ['Qué pena. ¿Me mandas una foto?'] })
   await s.agent.onMessage(msg('me llegó rayada'))
