@@ -62,6 +62,7 @@ const TOOLS = [
     }, ['cliente', 'items', 'envio_id', 'medio_pago'])
   },
   { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula). En pedidos con abono trae abonado y saldo: úsala cuando pregunten cuánto falta o cuánto han pagado.', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
+  { name: 'cambiar_correo', description: 'Cambia el correo de un pedido de este chat que no esté entregado ni cancelado.', input_schema: obj({ pedido: str('Número de pedido'), correo: str('Correo nuevo, tal cual lo escribió el cliente') }, ['pedido', 'correo']) },
   { name: 'rastrear_pedido', description: 'Etapa, guía y envío de un pedido. Los pedidos recientes de este número van sin cédula; los demás, con la cédula de quien compró.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el pedido no es de este número') }, ['pedido']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el cliente ya la dio; no la pidas') }, ['pedido']) },
   { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
@@ -265,6 +266,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
       case 'cotizar_envio': return wp.call('envio', input)
       case 'crear_pedido': return wp.call('pedido', { ...input, wa: from })
       case 'ver_pago': return wp.call('pago', { ...input, wa: from })
+      case 'cambiar_correo': return wp.call('pedido/correo', { ...input, wa: from })
       case 'rastrear_pedido': return wp.call('rastreo', { ...input, wa: from })
       case 'adjuntar_comprobante': {
         const p = pending.get(from) || await recoverReceipt(state.historial)

@@ -587,3 +587,12 @@ test('nombre de perfil: va a la tienda con el mensaje del cliente, no con la res
   const saved = s.wpCalls.filter(([p]) => p === 'chat/guardar').map(([, b]) => b.perfil)
   assert.deepEqual(saved, ['Gus 🌿', undefined])
 })
+
+test('cambiar el correo: Bruma lo hace sola, y siempre con el número de este chat', async () => {
+  const { agent, wpCalls, sentTexts } = setup({ seller: [toolUse('cambiar_correo', { pedido: '15955', correo: 'nuevo@example.com', wa: '573009999999' }), 'Listo, quedó nuevo@example.com'] })
+  await agent.onMessage(msg('Me ayudas a cambiar el correo: nuevo@example.com'))
+  await new Promise(r => setTimeout(r, 30))
+  assert.deepEqual(wpCalls.find(([p]) => p === 'pedido/correo')[1], { pedido: '15955', correo: 'nuevo@example.com', wa: FROM })
+  assert.ok(!wpCalls.some(([p]) => p === 'chat/humano'))
+  assert.equal(sentTexts.at(-1), 'Listo, quedó nuevo@example.com')
+})
