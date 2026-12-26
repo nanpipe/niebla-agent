@@ -57,8 +57,9 @@ const TOOLS = [
       cliente: obj({ nombre: str(''), apellido: str(''), cedula: str(''), telefono: str('Celular de 10 dígitos'), email: str(''), direccion: str('Calle y número'), barrio: str(''), ciudad: str(''), depto: str('') }, ['nombre', 'apellido', 'cedula', 'telefono', 'email', 'direccion', 'ciudad', 'depto']),
       items: ITEMS,
       envio_id: str('id de cotizar_envio'),
+      medio_pago: { type: 'string', enum: ['nequi', 'daviplata', 'davivienda', 'llave', 'bancolombia', 'tarjeta', 'pse', 'efecty', 'addi', 'sistecredito'], description: 'El que eligió el cliente' },
       nota: str('Nota opcional del cliente')
-    }, ['cliente', 'items', 'envio_id'])
+    }, ['cliente', 'items', 'envio_id', 'medio_pago'])
   },
   { name: 'ver_pago', description: 'Estado de pago y enlace o datos para pagar un pedido de este chat (o con cédula). En pedidos con abono trae abonado y saldo: úsala cuando pregunten cuánto falta o cuánto han pagado.', input_schema: obj({ pedido: str('Número de pedido'), cedula: str('Cédula si el pedido no es de este chat') }, ['pedido']) },
   { name: 'rastrear_pedido', description: 'Etapa, guía y envío de un pedido. Los pedidos recientes de este número van sin cédula; los demás, con la cédula de quien compró.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el pedido no es de este número') }, ['pedido']) },
