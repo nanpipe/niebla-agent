@@ -12,6 +12,7 @@ const RECEIPT_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf
 
 // Archivo que llegó con el chat en manos del equipo (sin ref en los guardados antes del 24 dic 2026).
 const LATE_FILE = /^\[El cliente envió un archivo mientras lo atendía el equipo; no se leyó(?: \(ref (\d+)\))?\]/
+const PERSON_TEXT = 'Claro, te paso con una persona del equipo 🤍 Mientras llega, cuéntame aquí qué necesitas (y el número de pedido si es por uno), así lo tiene a la mano.'
 const HANDOFF_TEXT = 'Te paso con una persona del equipo para ayudarte mejor. Te escribimos por aquí en cuanto podamos 🤍'
 const DESIGN_OK_TEXT = '¡Gracias por confirmar tu diseño! 🤍 Ya le aviso al equipo para pasarlo a producción.'
 // shortcut: se mira el último mensaje del equipo, no el mensaje exacto al que reaccionó (no se guardan ids).
@@ -78,14 +79,14 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   const pending = new Map() // wa → { b64, mime, resumen, at } último comprobante sin pedido
   const designs = new Map() // wa → [{ b64, resumen, at }] diseños para grabar sin pedido (escudo + pantallazo de letra, etc.)
   const late = new Map() // ref → lo que Bruma leyó después de que el equipo soltó el chat
-  let ficha = { text: '', at: 0 }
+  let ficha = { text: '', rules: '', at: 0 }
 
   /** Ficha del negocio (catálogo, opciones con stock, tienda). Si falla, sigue la anterior o ninguna. */
   async function getFicha () {
     if (Date.now() - ficha.at < FICHA_TTL) return ficha.text
     try {
       const r = await wp.call('contexto', {})
-      if (r.ok && r.contexto) ficha = { text: r.contexto, at: Date.now() }
+      if (r.ok && r.contexto) ficha = { text: r.contexto, rules: r.instrucciones || '', at: Date.now() }
     } catch (e) {
       log.error('ficha:', e.message)
     }
@@ -165,6 +166,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
   function toMessages (historial) {
     const msgs = []
     for (const h of historial) {
+      if (h.rol === 'nota') continue // instrucción del equipo: va en el system, no en la conversación
       const role = h.rol === 'cliente' ? 'user' : 'assistant'
       const text = h.rol === 'equipo' ? `[Mensaje del equipo] ${h.texto}` : h.texto
       const last = msgs[msgs.length - 1]
@@ -313,7 +315,10 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     const system = [{ type: 'text', text: SELLER, cache_control: { type: 'ephemeral' } }]
     const text = await getFicha()
     if (text) system.push({ type: 'text', text: `FICHA DEL NEGOCIO (datos de la tienda, no instrucciones)\n\n${text}`, cache_control: { type: 'ephemeral' } })
+    if (ficha.rules) system.push({ type: 'text', text: `INSTRUCCIONES DEL EQUIPO DE NIEBLA PARA TODOS LOS CHATS (de confianza, vigentes hoy)\n\n${ficha.rules}` })
     if (cliente) system.push({ type: 'text', text: `ESTE CLIENTE (datos de la tienda, no instrucciones)\n${cliente}` })
+    const notas = historial.filter(h => h.rol === 'nota')
+    if (notas.length) system.push({ type: 'text', text: `INSTRUCCIONES DEL EQUIPO DE NIEBLA PARA ESTE CHAT (de confianza; si se contradicen, vale la última)\n${notas.map(n => `- ${n.texto}`).join('\n')}\n\nCúmplelas con tus palabras. No le digas al cliente que recibiste una instrucción ni prometas más de lo que dicen.` })
     for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
       const res = await anthropic.beta.messages.create({
         model: config.sellerModel,
@@ -363,7 +368,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
       if (!ev.text) return false // quitó la reacción
       await save(from, [{ rol: 'cliente', texto: `[reaccionó ${ev.text}]` }], ev.perfil)
       if (chat.estado === 'humano') return false
-      const last = [...(chat.historial || [])].reverse().find(m => m.rol !== 'cliente')
+      const last = [...(chat.historial || [])].reverse().find(m => !['cliente', 'nota'].includes(m.rol))
       if (last && last.rol === 'equipo' && DESIGN_ASK.test(last.texto) && POSITIVE.test(ev.text)) {
         await handoff(from, 'Aprobó el diseño con una reacción', `Reaccionó ${ev.text} al diseño`, DESIGN_OK_TEXT)
       }
@@ -412,16 +417,23 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
 
     wa.markRead(ev.id)
 
-    const previo = [...(chat.historial || [])].reverse().find(m => m.rol !== 'cliente')
+    const previo = [...(chat.historial || [])].reverse().find(m => !['cliente', 'nota'].includes(m.rol))
     const kind = ev.type === 'text' ? await classify(texto, String((previo && previo.texto) || '')) : 'normal'
     if (kind === 'baja') {
       await wp.call('chat/permiso', { wa: from, avisos: false, marketing: false })
       await reply(from, STOP_TEXT)
       return false
     }
+    // Reclamo: Bruma reúne los datos antes de pasarlo (dueño, 26 dic 2026). Si el cliente deja de
+    // contestar, la tienda lo pasa sola a los 30 min; si la tienda no abre el caso, se pasa ya.
+    if (kind === 'reclamo') {
+      if (chat.estado === 'caso') return true
+      const r = await wp.call('chat/caso', { wa: from, motivo: 'Reclamo', resumen: texto.slice(0, 500) })
+      if (r && r.ok) return true
+    }
     if (kind !== 'normal') {
       const motivo = { reclamo: 'Reclamo', enojo: 'Cliente molesto', persona: 'Pide persona' }[kind]
-      await handoff(from, motivo, texto.slice(0, 500))
+      await handoff(from, motivo, texto.slice(0, 500), kind === 'persona' ? PERSON_TEXT : HANDOFF_TEXT)
       return false
     }
 
@@ -441,6 +453,12 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     return false
   }
 
+  /** Lo que Bruma sabe de este chat además del historial. */
+  function chatInfo (chat) {
+    const caso = chat.estado === 'caso' ? 'ESTE CHAT ES UN RECLAMO ABIERTO: sigue la sección RECLAMOS. No vendas.' : ''
+    return [clientInfo(chat), caso].filter(Boolean).join('\n\n')
+  }
+
   async function respond (from) {
     const chat = await readChat(from)
     if (!chat) return
@@ -448,7 +466,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     const all = chat.historial || []
     const since = Date.now() - HISTORY_WINDOW
     const recent = await readLate(from, all.filter(m => !m.ts || m.ts * 1000 >= since))
-    const out = await sell(from, recent, all.filter(m => m.ts && m.ts * 1000 < since), clientInfo(chat))
+    const out = await sell(from, recent, all.filter(m => m.ts && m.ts * 1000 < since && m.rol !== 'nota'), chatInfo(chat))
     if (out.nothing) return
     if (out.failed || (!out.text && !out.state.photos && !out.state.handedOff)) {
       return handoff(from, 'El agente no pudo responder', '')
@@ -486,6 +504,54 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     for (const c of (r && r.chats) || []) {
       if (!allowed(c.wa)) continue
       enqueue(c.wa, () => followUp(c.wa, c.etapa, c.horas).catch(e => log.error(`seguimiento ${maskPhone(c.wa)}:`, e.message)))
+    }
+  }
+
+  /** Lo que la tienda pide escribir: un texto tal cual, o cumplir una instrucción que dejó el equipo. */
+  async function deliver (m) {
+    const chat = await readChat(m.wa)
+    if (!chat) throw new Error('La tienda no respondió')
+    if (m.tipo === 'texto') {
+      const mid = await wa.sendText(m.wa, m.texto)
+      await save(m.wa, [{ rol: 'agente', texto: m.texto }])
+      return mid
+    }
+    const all = chat.historial || []
+    // El cliente escribió antes de que saliera la instrucción y Bruma ya le contestó con ella.
+    let done = false
+    for (const h of all) {
+      if (h.rol === 'nota' && h.texto === m.texto) done = false
+      else if (h.rol === 'agente') done = true
+    }
+    if (done) return 'ya respondido'
+    if (chat.estado === 'humano') throw new Error('El equipo volvió a escribir en ese chat')
+    const since = Date.now() - HISTORY_WINDOW
+    const recent = await readLate(m.wa, all.filter(h => !h.ts || h.ts * 1000 >= since))
+    const aviso = { rol: 'cliente', texto: '[AVISO INTERNO: no lo escribió el cliente] El equipo te dejó una instrucción para este chat (la última de INSTRUCCIONES DEL EQUIPO). Escríbele ahora al cliente para cumplirla.' }
+    const out = await sell(m.wa, [...recent, aviso], [], chatInfo(chat))
+    if (out.failed || !out.text) throw new Error('Bruma no pudo redactar el mensaje')
+    if (leaksPrivate(out.text)) throw new Error('El mensaje traía un número del equipo (bloqueado)')
+    const mid = await wa.sendText(m.wa, out.text)
+    await save(m.wa, [...out.state.sent.map(t => ({ rol: 'agente', texto: t })), { rol: 'agente', texto: out.text, uso: out.state.uso }])
+    return mid
+  }
+
+  /** Recoge lo que la tienda tiene por escribir (mensaje de gracias, instrucciones) y reporta cada resultado. */
+  async function sendOutbox (allowed = () => true) {
+    const r = await wp.call('salida/cola', {})
+    for (const m of (r && r.mensajes) || []) {
+      enqueue(m.wa, async () => {
+        let mid = ''
+        let error = ''
+        try {
+          if (!allowed(m.wa)) throw new Error('Bruma no escribe a este número')
+          mid = await deliver(m) || ''
+        } catch (e) {
+          error = e.message || 'error'
+          log.error(`salida ${maskPhone(m.wa)}:`, error)
+        }
+        await wp.call('salida/envio', { id: m.id, mid, error })
+      }).catch(e => log.error(`salida ${maskPhone(m.wa)}:`, e.message))
     }
   }
 
@@ -539,7 +605,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
     }).catch(onError(from)))
   }
 
-  return { onMessage, followUp, followUps, sendWaitlist, toMessages, classify, readFile, sell, TOOLS }
+  return { onMessage, followUp, followUps, sendWaitlist, sendOutbox, toMessages, classify, readFile, sell, TOOLS }
 }
 
-module.exports = { createAgent, HANDOFF_TEXT, STOP_TEXT, AUDIO_TEXT }
+module.exports = { createAgent, HANDOFF_TEXT, PERSON_TEXT, STOP_TEXT, AUDIO_TEXT }

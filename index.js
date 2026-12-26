@@ -90,6 +90,14 @@ const waitTick = () => {
   agent.sendWaitlist(wa => shouldHandle(config, wa)).catch(e => console.error('avísame:', e.message))
 }
 setTimeout(waitTick, 15 * 1000).unref()
+
+// Lo que el equipo pide desde la tienda (instrucciones en Bruma → Chats, mensaje de gracias), cada minuto.
+const outTick = () => {
+  if (config.mode === 'off' || !config.synced) return
+  agent.sendOutbox(wa => shouldHandle(config, wa)).catch(e => console.error('salida:', e.message))
+}
+setTimeout(outTick, 10 * 1000).unref()
+setInterval(outTick, 60 * 1000).unref()
 setInterval(waitTick, 60 * 1000).unref()
 setInterval(followTick, 10 * 60 * 1000).unref()
 

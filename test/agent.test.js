@@ -2,13 +2,13 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { createAgent, HANDOFF_TEXT, STOP_TEXT, AUDIO_TEXT } = require('../src/agent')
+const { createAgent, HANDOFF_TEXT, PERSON_TEXT, STOP_TEXT, AUDIO_TEXT } = require('../src/agent')
 const { createWp } = require('../src/wp')
 
 const FROM = '573001112233'
 
 /** Falsos: tienda, WhatsApp y Claude (respuestas en cola). */
-function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {}, receipt = { ok: true }, avisos = [] } = {}) {
+function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller = [], files = {}, receipt = { ok: true }, avisos = [], salida = [], caso = { ok: true }, instrucciones = '' } = {}) {
   const wpCalls = []
   const sentTexts = []
   const sentImages = []
@@ -23,13 +23,15 @@ function setup ({ chat = { estado: 'bot', historial: [] }, helper = [], seller =
       if (path === 'pedido') return { ok: true, pedido: '15200', total: 141900 }
       if (path === 'comprobante') return receipt
       if (path === 'avisame/cola') return { ok: true, avisos }
-      if (path === 'contexto') return { ok: true, contexto: 'CATÁLOGO DE PRUEBA' }
+      if (path === 'contexto') return { ok: true, contexto: 'CATÁLOGO DE PRUEBA', instrucciones }
+      if (path === 'chat/caso') return caso
+      if (path === 'salida/cola') return { ok: true, mensajes: salida }
       return { ok: true }
     },
     download: async () => ({ buffer: Buffer.from('x'), mime: 'image/jpeg' })
   }
   const wa = {
-    sendText: async (to, t) => { sentTexts.push(t) },
+    sendText: async (to, t) => { sentTexts.push(t); return 'wamid.X' },
     sendImage: async (to, url) => { sentImages.push(url) },
     uploadImage: async () => 'img1',
     sendTemplate: async (to, name, components) => { if (to === '573000000000') throw new Error('Graph 400: x'); templates.push({ to, name, components }); return 'wamid.T' },
@@ -77,12 +79,83 @@ test('"no me escriban": quita permisos y confirma', async () => {
   assert.deepEqual(s.sentTexts, [STOP_TEXT])
 })
 
-test('reclamo: pasa a persona sin llamar al vendedor', async () => {
-  const s = setup({ helper: ['inicio', 'reclamo'] })
+test('reclamo: abre el caso y Bruma averigua antes de pasarlo', async () => {
+  const s = setup({ helper: ['inicio', 'reclamo'], seller: ['Qué pena. ¿Me mandas una foto?'] })
+  await s.agent.onMessage(msg('me llegó rayada'))
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/caso' && b.motivo === 'Reclamo' && b.resumen === 'me llegó rayada'))
+  assert.ok(!s.wpCalls.some(([p]) => p === 'chat/humano'))
+  assert.deepEqual(s.sentTexts, ['Qué pena. ¿Me mandas una foto?'])
+})
+
+test('reclamo: si la tienda no puede abrir el caso, pasa a persona de una vez', async () => {
+  const s = setup({ helper: ['inicio', 'reclamo'], caso: { ok: false } })
   await s.agent.onMessage(msg('me llegó rayada'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Reclamo'))
   assert.deepEqual(s.sentTexts, [HANDOFF_TEXT])
+})
+
+test('reclamo abierto: no se abre otra vez y Bruma sabe que no debe vender', async () => {
+  const s = setup({ chat: { estado: 'caso', historial: [{ rol: 'agente', texto: '¿De qué pedido es?' }] }, helper: ['reclamo'], seller: ['Gracias'] })
+  await s.agent.onMessage(msg('del 15900, sigue roto'))
+  assert.ok(!s.wpCalls.some(([p]) => p === 'chat/caso'))
+  assert.match(JSON.stringify(s.sellerReqs[0].system), /RECLAMO ABIERTO/)
+})
+
+test('pide persona: pasa de una vez y le pide que cuente qué necesita', async () => {
+  const s = setup({ helper: ['inicio', 'persona'] })
+  await s.agent.onMessage(msg('quiero hablar con alguien'))
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Pide persona'))
+  assert.deepEqual(s.sentTexts, [PERSON_TEXT])
+})
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+test('instrucción del equipo: va en el system, el cliente no la ve y se reporta el envío', async () => {
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'cliente', texto: '¿me la cambian?' }, { rol: 'nota', texto: 'dile que sí, sin costo' }] },
+    salida: [{ id: 7, wa: FROM, tipo: 'nota', texto: 'dile que sí, sin costo' }],
+    seller: ['Sí, te la cambiamos sin costo']
+  })
+  await s.agent.sendOutbox()
+  await settle()
+  assert.deepEqual(s.sentTexts, ['Sí, te la cambiamos sin costo'])
+  assert.match(JSON.stringify(s.sellerReqs[0].system), /PARA ESTE CHAT.*dile que sí, sin costo/)
+  assert.doesNotMatch(JSON.stringify(s.sellerReqs[0].messages), /sin costo/)
+  assert.deepEqual(s.wpCalls.find(([p]) => p === 'salida/envio')[1], { id: 7, mid: 'wamid.X', error: '' })
+})
+
+test('instrucción ya cumplida al responder: no escribe dos veces', async () => {
+  const s = setup({
+    chat: { estado: 'bot', historial: [{ rol: 'nota', texto: 'x' }, { rol: 'cliente', texto: 'hola' }, { rol: 'agente', texto: 'listo' }] },
+    salida: [{ id: 8, wa: FROM, tipo: 'nota', texto: 'x' }]
+  })
+  await s.agent.sendOutbox()
+  await settle()
+  assert.deepEqual(s.sentTexts, [])
+  assert.equal(s.wpCalls.find(([p]) => p === 'salida/envio')[1].error, '')
+})
+
+test('mensaje de gracias: sale tal cual, sin gastar tokens, aunque el chat esté con el equipo', async () => {
+  const s = setup({ chat: { estado: 'humano', historial: [] }, salida: [{ id: 9, wa: FROM, tipo: 'texto', texto: 'Muchas gracias' }] })
+  await s.agent.sendOutbox()
+  await settle()
+  assert.deepEqual(s.sentTexts, ['Muchas gracias'])
   assert.equal(s.sellerReqs.length, 0)
+  assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/guardar' && b.mensajes[0].rol === 'agente'))
+})
+
+test('salida: a un número que Bruma no atiende no se le escribe y queda el motivo', async () => {
+  const s = setup({ salida: [{ id: 10, wa: FROM, tipo: 'texto', texto: 'x' }] })
+  await s.agent.sendOutbox(() => false)
+  await settle()
+  assert.deepEqual(s.sentTexts, [])
+  assert.match(s.wpCalls.find(([p]) => p === 'salida/envio')[1].error, /no escribe a este número/)
+})
+
+test('instrucciones para todos los chats: van en cada respuesta', async () => {
+  const s = setup({ helper: ['inicio', 'normal'], seller: ['ok'], instrucciones: 'hoy no hay retiros' })
+  await s.agent.onMessage(msg('¿puedo recoger hoy?'))
+  assert.match(JSON.stringify(s.sellerReqs[0].system), /PARA TODOS LOS CHATS.*hoy no hay retiros/)
 })
 
 test('clasificador: ve lo último que preguntó la tienda', async () => {
