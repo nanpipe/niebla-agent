@@ -73,7 +73,7 @@ test('nota de voz: pide que escriba', async () => {
 })
 
 test('"no me escriban": quita permisos y confirma', async () => {
-  const s = setup({ helper: ['inicio', 'baja'] })
+  const s = setup({ helper: ['baja'] })
   await s.agent.onMessage(msg('no me escriban más'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/permiso' && b.avisos === false && b.marketing === false))
   assert.deepEqual(s.sentTexts, [STOP_TEXT])
@@ -93,7 +93,7 @@ test('clasificador: ve los mensajes seguidos del cliente ("y te las cancelo" es 
 })
 
 test('reclamo: abre el caso y Bruma averigua antes de pasarlo', async () => {
-  const s = setup({ helper: ['inicio', 'reclamo'], seller: ['Qué pena. ¿Me mandas una foto?'] })
+  const s = setup({ helper: ['reclamo'], seller: ['Qué pena. ¿Me mandas una foto?'] })
   await s.agent.onMessage(msg('me llegó rayada'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/caso' && b.motivo === 'Reclamo' && b.resumen === 'me llegó rayada'))
   assert.ok(!s.wpCalls.some(([p]) => p === 'chat/humano'))
@@ -101,7 +101,7 @@ test('reclamo: abre el caso y Bruma averigua antes de pasarlo', async () => {
 })
 
 test('reclamo: si la tienda no puede abrir el caso, pasa a persona de una vez', async () => {
-  const s = setup({ helper: ['inicio', 'reclamo'], caso: { ok: false } })
+  const s = setup({ helper: ['reclamo'], caso: { ok: false } })
   await s.agent.onMessage(msg('me llegó rayada'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Reclamo'))
   assert.deepEqual(s.sentTexts, [HANDOFF_TEXT])
@@ -115,7 +115,7 @@ test('reclamo abierto: no se abre otra vez y Bruma sabe que no debe vender', asy
 })
 
 test('pide persona: pasa de una vez y le pide que cuente qué necesita', async () => {
-  const s = setup({ helper: ['inicio', 'persona'] })
+  const s = setup({ helper: ['persona'] })
   await s.agent.onMessage(msg('quiero hablar con alguien'))
   assert.ok(s.wpCalls.some(([p, b]) => p === 'chat/humano' && b.motivo === 'Pide persona'))
   assert.deepEqual(s.sentTexts, [PERSON_TEXT])
@@ -166,7 +166,7 @@ test('salida: a un número que Bruma no atiende no se le escribe y queda el moti
 })
 
 test('instrucciones para todos los chats: van en cada respuesta', async () => {
-  const s = setup({ helper: ['inicio', 'normal'], seller: ['ok'], instrucciones: 'hoy no hay retiros' })
+  const s = setup({ helper: ['normal'], seller: ['ok'], instrucciones: 'hoy no hay retiros' })
   await s.agent.onMessage(msg('¿puedo recoger hoy?'))
   assert.match(JSON.stringify(s.sellerReqs[0].system), /PARA TODOS LOS CHATS.*hoy no hay retiros/)
 })
@@ -424,13 +424,19 @@ test('seguimiento: manda y marca la etapa; NO_ENVIAR no manda nada', async () =>
   }
 })
 
-test('chat sin historial que continúa una conversación del equipo: no responde y lo deja a una persona', async () => {
-  const { agent, wpCalls, sentTexts, sellerReqs } = setup({ helper: ['continua'] })
-  await agent.onMessage(msg('Transferencia Bancolombia'))
-  await new Promise(r => setTimeout(r, 10))
-  assert.deepEqual(sentTexts, [])
-  assert.equal(sellerReqs.length, 0)
-  assert.ok(wpCalls.some(([p, b]) => p === 'chat/humano' && b.silencioso === true))
+test('primer mensaje con comprobante de un pedido web: Bruma lo lee, lo guarda y contesta (#15963, #15964)', async () => {
+  const { agent, wpCalls, sentTexts } = setup({
+    helper: ['normal', 'tipo: comprobante\nresumen: Nequi $155.900'],
+    seller: ['¡Hola! Envíame la foto del comprobante', toolUse('adjuntar_comprobante', { pedido: '15964' }), 'Recibimos tu comprobante'],
+    files: { r1: { buffer: Buffer.from('pago'), mime: 'image/jpeg' } }
+  })
+  await agent.onMessage(msg('Hola Niebla, te envío el comprobante de pago del pedido #15964.'))
+  await agent.onMessage(msg('', { type: 'image', mediaId: 'r1' }))
+  assert.ok(!wpCalls.some(([p]) => p === 'chat/humano'))
+  const r = wpCalls.find(([p]) => p === 'comprobante')[1]
+  assert.equal(r.pedido, '15964')
+  assert.equal(r.archivo_b64, Buffer.from('pago').toString('base64'))
+  assert.equal(sentTexts.at(-1), 'Recibimos tu comprobante')
 })
 
 test('pedidos del cliente van como contexto al vendedor', async () => {
