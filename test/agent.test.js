@@ -355,6 +355,16 @@ test('diseño (logo): no pasa a persona; se guarda en el pedido como diseño', a
   assert.ok(s.sentTexts.some(t => /vista previa/.test(t)))
 })
 
+test('la misma foto en dos billeteras: se le dice a la tienda (#15956)', async () => {
+  const s = setup({
+    helper: ['tipo: diseno\nresumen: Foto de pareja y perro'],
+    seller: [toolUse('adjuntar_diseno', { pedido: '15956', misma_en_todos: true }), 'Listo'],
+    files: { f1: { buffer: Buffer.from('foto'), mime: 'image/jpeg' } }
+  })
+  await s.agent.onMessage(msg('va la misma en las dos', { type: 'image', mediaId: 'f1' }))
+  assert.equal(s.wpCalls.find(([p]) => p === 'comprobante')[1].misma_en_todos, true)
+})
+
 test('dos diseños (escudo y luego pantallazo de la letra): se guardan los dos en el pedido', async () => {
   const s = setup({
     helper: ['tipo: diseno\nresumen: Escudo de fútbol', 'tipo: diseno\nresumen: Pantallazo de la letra elegida'],

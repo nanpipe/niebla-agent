@@ -65,7 +65,7 @@ const TOOLS = [
   { name: 'cambiar_correo', description: 'Cambia el correo de un pedido de este chat que no esté entregado ni cancelado.', input_schema: obj({ pedido: str('Número de pedido'), correo: str('Correo nuevo, tal cual lo escribió el cliente') }, ['pedido', 'correo']) },
   { name: 'rastrear_pedido', description: 'Etapa, guía y envío de un pedido. Los pedidos recientes de este número van sin cédula; los demás, con la cédula de quien compró.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el pedido no es de este número') }, ['pedido']) },
   { name: 'adjuntar_comprobante', description: 'Guarda en el pedido el último comprobante que mandó el cliente y avisa al equipo. NO confirma el pago.', input_schema: obj({ pedido: str(''), cedula: str('Solo si el cliente ya la dio; no la pidas') }, ['pedido']) },
-  { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe.', input_schema: obj({ pedido: str('') }, ['pedido']) },
+  { name: 'adjuntar_diseno', description: 'Guarda en el pedido la imagen, logo o foto que mandó el cliente para grabar; la diseñadora le envía una vista previa. Úsala justo después de crear_pedido, o cuando llegue el archivo si el pedido ya existe. Si devuelve productos_sin_imagen, a esos les falta su archivo: si va la misma, llámala otra vez con misma_en_todos: true; si no, pídele al cliente la que falta.', input_schema: obj({ pedido: str(''), misma_en_todos: { type: 'boolean', description: 'true si el cliente quiere la misma imagen o foto en todos los productos del pedido que llevan una' } }, ['pedido']) },
   { name: 'avisar_cuando_vuelva', description: 'Anota al cliente en la lista de espera de un producto (u opción) AGOTADO: el equipo le escribe por aquí cuando vuelva. Si responde disponible: true, ya hay: véndelo.', input_schema: obj({ id: { type: 'integer', description: '[id] del producto en la FICHA' }, opcion: str('Opción que quiere, si la dijo') }, ['id']) },
   { name: 'ver_historial_anterior', description: 'Mensajes de este chat de hace más de 48 horas. Úsala SOLO si el cliente pide retomar o revisar lo que hablaron antes.', input_schema: obj({}) },
   { name: 'enviar_foto', description: 'Envía al cliente una foto de producto. Solo URLs devueltas por las herramientas.', input_schema: obj({ url: str(''), pie: str('Texto corto opcional') }, ['url']) },
@@ -287,7 +287,7 @@ function createAgent ({ anthropic, wp, wa, config, log = console }) {
         if (!list.length) return { ok: false, error: 'No hay un diseño reciente en este chat. Pide que envíe la imagen por aquí.' }
         let r
         for (const d of list) {
-          r = await wp.call('comprobante', { pedido: input.pedido, wa: from, archivo_b64: d.b64, resumen: d.resumen, tipo: 'diseno' })
+          r = await wp.call('comprobante', { pedido: input.pedido, wa: from, archivo_b64: d.b64, resumen: d.resumen, tipo: 'diseno', misma_en_todos: input.misma_en_todos === true })
           if (!r.ok) return r
         }
         designs.delete(from)
